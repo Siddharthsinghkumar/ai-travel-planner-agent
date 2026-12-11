@@ -1,0 +1,7 @@
+{
+  "period": "2026-12",
+  "window_start": "2026-12-10T00:00:00Z",
+  "window_end": "2026-12-10T01:00:00Z",
+  "search_endpoint_calls": 3,
+  "source": "synthetic_fixture"
+}

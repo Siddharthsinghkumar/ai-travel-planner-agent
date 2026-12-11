@@ -8,6 +8,8 @@ from api.app import app
 
 @pytest.mark.asyncio
 async def test_streaming_endpoint_returns_sse(monkeypatch):
+    from prometheus_client import REGISTRY
+    before = REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "useful"}) or 0
     fake_result = {
         "best_flight": {"airline": "TestAir", "flight_no": "TA123"},
         "llm_response": "This is a streamed response.",
@@ -48,6 +50,7 @@ async def test_streaming_endpoint_returns_sse(monkeypatch):
             assert "streamed response" in text.lower()
             # ensure final marker present
             assert "[DONE_JSON]" in text or "event: done" in text
+    assert (REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "useful"}) or 0) - before == 1
 
 
 @pytest.mark.asyncio

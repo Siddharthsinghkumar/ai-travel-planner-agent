@@ -51,3 +51,30 @@ async def _fake_generate(prompt: str, system: str = "", model: str = None, strea
 def patch_llm_router(monkeypatch):
     monkeypatch.setattr("agents.llm_router.generate", _fake_generate)
     yield
+
+
+@pytest.fixture
+def pilot_allowance_db(tmp_path, monkeypatch):
+    """File-backed SQLite allowance state with a limit of 2 for order 6 tests."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import agents.database as db
+    import core.pilot_allowance as allowance
+
+    db_path = tmp_path / "pilot_allowance.db"
+    engine = create_engine(
+        f"sqlite:///{db_path}",
+        connect_args={"check_same_thread": False, "timeout": 30},
+        pool_pre_ping=True,
+    )
+    session_factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    monkeypatch.setattr(db, "_engine", engine)
+    monkeypatch.setattr(db, "_SessionLocal", session_factory)
+    db.PilotProviderAllowance.__table__.create(bind=engine, checkfirst=True)
+    monkeypatch.setattr(allowance, "_schema_ready", True)
+    monkeypatch.setenv("PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT", "2")
+    try:
+        yield engine, db_path
+    finally:
+        engine.dispose()

@@ -1,8 +1,47 @@
 #tests/test_price_tracker.py
 
 import pytest
+from prometheus_client import REGISTRY
+from types import SimpleNamespace
 import tools.price_tracker as price_tracker
 from tools.price_tracker import parse_price_insights, format_price_insights_for_llm
+
+
+@pytest.mark.asyncio
+async def test_watch_poll_uses_cached_price_without_provider_attempts(monkeypatch):
+    import tools.airline_api as airline_api
+    import tools.booking_handoff as booking_handoff
+
+    def no_provider_call(*_args, **_kwargs):
+        raise AssertionError("watch polling must use cached prices")
+
+    monkeypatch.setattr(airline_api, "search_flights", no_provider_call)
+    monkeypatch.setattr(booking_handoff, "_get_booking_http_client", no_provider_call)
+    monkeypatch.setattr(price_tracker, "get_active_held_bookings", lambda: [{"id": 42}])
+    monkeypatch.setattr(
+        price_tracker,
+        "tracking_context_from_booking",
+        lambda _booking: SimpleNamespace(
+            booking_id=42, origin="DEL", destination="BOM",
+            travel_date="2030-01-05", held_price=5000,
+        ),
+    )
+    cache_reads = []
+
+    def cached_price(origin, destination, travel_date):
+        cache_reads.append((origin, destination, travel_date))
+        return {"cheapest_price": 6000}
+
+    monkeypatch.setattr(price_tracker, "get_cached_flight_data", cached_price)
+    metric_names = ("airline_attempts_per_request_sum", "booking_options_outbound_attempts_total")
+    before = tuple(REGISTRY.get_sample_value(name) or 0 for name in metric_names)
+
+    alerts = await price_tracker.check_held_booking_prices()
+
+    after = tuple(REGISTRY.get_sample_value(name) or 0 for name in metric_names)
+    assert alerts == []
+    assert cache_reads == [("DEL", "BOM", "2030-01-05")]
+    assert after == before
 
 def test_price_insights_parsing_and_formatting():
     # 1. Mock the SerpApi JSON response block

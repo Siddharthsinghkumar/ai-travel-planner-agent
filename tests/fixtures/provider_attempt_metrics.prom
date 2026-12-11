@@ -1,0 +1,9 @@
+# TYPE airline_attempts_per_request histogram
+airline_attempts_per_request_bucket{le="1.0"} 1
+airline_attempts_per_request_bucket{le="+Inf"} 2
+airline_attempts_per_request_sum 2.0
+airline_attempts_per_request_count 2
+# TYPE booking_options_outbound_attempts counter
+booking_options_outbound_attempts_total 1.0
+# TYPE airline_health_outbound_attempts counter
+airline_health_outbound_attempts_total 0.0
