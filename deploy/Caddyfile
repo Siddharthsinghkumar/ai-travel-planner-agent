@@ -1,88 +1,85 @@
 # Canonical single-node Caddyfile — deploy/Caddyfile
-# See: docs/reverse-proxy-caddy.md, docs/deployment-topology.md
+# Caddy serves the static frontend-levasion production build from /srv and
+# proxies API traffic to the api service on the private Compose network.
 #
-# Placeholders (⛔ Sid replaces before deploy):
-#   TRAVEL_DOMAIN        = public domain, e.g. travel.example.com
-#   TLS_ACME_EMAIL       = ops email for Let's Encrypt notifications
-#   GRAFANA_DOMAIN       = grafana subdomain, e.g. grafana.travel.example.com
-#   GRAFANA_BASIC_AUTH   = output of: caddy hash-password --plaintext '<password>'
+# Required inputs:
+#   TRAVEL_DOMAIN        = public origin, e.g. https://travel.example.com
+#                          (local drill: http://localhost plus a host port
+#                           mapping such as 18080:80; do not put the host port
+#                           in TRAVEL_DOMAIN — Caddy binds the site address)
+#   TLS_ACME_EMAIL       = Let's Encrypt notification email
+#   FRONTEND_DIST_DIR    = host path mounted at /srv (frontend-levasion/dist)
 #
-# Uvicorn stays on 127.0.0.1:8000 (api service in compose network).
+# /srv must be the built frontend-levasion dist: it needs index.html and assets/.
+# The site address below is {$TRAVEL_DOMAIN}, so Caddy also only serves requests
+# whose Host matches it (any other Host gets an empty 200, not a 404). Compose
+# enforces FRONTEND_DIST_DIR (absolute, required) because a relative/mis-resolved
+# dist path mounts an empty directory and every SPA route then returns a bare
+# `404` with Content-Length: 0 from file_server while /health/* still works —
+# that signature means a bad /srv mount, not a routing bug.
+# Verify on the box: docker compose exec caddy ls /srv (expect index.html, assets).
 
 {
 	email {$TLS_ACME_EMAIL}
 }
 
 {$TRAVEL_DOMAIN} {
-	encode zstd gzip
-
-	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "DENY"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
-		-Server
-	}
-
-	# Admin/debug — block from public
-	@debug_public {
-		path /debug/*
-		not remote_ip private_ranges
-	}
-	respond @debug_public 403
-
-	# Diagnostic surfaces — block from public
-	@diagnostic_public {
-		path /health/deep /health/keys /metrics /llm/options /docs /redoc /openapi.json
-		not remote_ip private_ranges
-	}
-	respond @diagnostic_public 403
-
-	# SSE stream paths — flush_interval -1 (disable buffering) + long timeouts
-	# /ask and /jobs/{id}/events may hold connections for minutes
-	@stream {
-		path /ask /jobs/*/events
-	}
-	reverse_proxy @stream 127.0.0.1:8000 {
-		flush_interval -1
-		transport http {
-			read_timeout 300s
-			write_timeout 0s
+	# Single explicit pipeline. Everything lives inside one `route` block because
+	# Caddy sorts top-level directives by its own directive order — with `respond`
+	# outside the route, the API reverse_proxy (matched first) answered the
+	# diagnostic paths and the deny rules never ran (public /docs, /redoc and
+	# /openapi.json were served by the API). Inside `route` the order below is
+	# literal: headers -> deny -> API proxy -> SPA files.
+	route {
+		header {
+			Strict-Transport-Security "max-age=31536000; includeSubDomains"
+			X-Content-Type-Options "nosniff"
+			X-Frame-Options "DENY"
+			Referrer-Policy "strict-origin-when-cross-origin"
+			Content-Security-Policy "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
+			-Server
 		}
-	}
 
-	# Everything else — normal reverse proxy
-	reverse_proxy 127.0.0.1:8000 {
-		header_up Host {host}
-		header_up X-Real-IP {remote_host}
-		header_up X-Forwarded-For {remote_host}
-		header_up X-Forwarded-Proto https
+		# Admin/debug — block from public
+		@debug_public {
+			path /debug/*
+			not remote_ip private_ranges
+		}
+		respond @debug_public 403
+
+		# Diagnostic surfaces — block from public
+		@diagnostic_public {
+			path /health/deep /health/keys /metrics /llm/options /docs /redoc /openapi.json
+			not remote_ip private_ranges
+		}
+		respond @diagnostic_public 403
+
+		# API surface — reach the api container, never 127.0.0.1.
+		@api path /ask* /analytics/* /booking/* /alerts/* /jobs/* /plan/* /v1/* /v2/* /version /health* /metrics /llm/* /docs /redoc /openapi.json /debug/*
+		reverse_proxy @api api:8000 {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 300s
+				write_timeout 0s
+			}
+		}
+
+		# Selected UI — SPA fallback for direct page refreshes.
+		encode zstd gzip
+		root * /srv
+		try_files {path} /index.html
+		file_server
 	}
 
 	log {
-		output file /var/log/caddy/llm-travel-agent-access.log {
+		output file /data/access.log {
 			roll_size 50MiB
 			roll_keep 10
 			roll_keep_for 336h
-		}
-		format json
-	}
-}
-
-# Grafana — separate subdomain behind basic auth
-{$GRAFANA_DOMAIN} {
-	basicauth {
-		admin {$GRAFANA_BASIC_AUTH}
-	}
-
-	reverse_proxy 127.0.0.1:3000
-
-	log {
-		output file /var/log/caddy/grafana-access.log {
-			roll_size 50MiB
-			roll_keep 5
-			roll_keep_for 168h
 		}
 		format json
 	}

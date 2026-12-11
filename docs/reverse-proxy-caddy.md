@@ -1,7 +1,11 @@
-# Reverse Proxy / TLS / Host Contract (Phase 7D.4)
+# Caddy Reverse Proxy / TLS / Host Contract
 
-Status: active  
-Scope: canonical single-node production ingress contract
+> The active first-user pilot uses Compose Caddy from `deploy/Caddyfile`,
+> proxying to the private `api:8000` service. The loopback/Uvicorn details
+> below are historical and do not define this deployment.
+
+Status: active canonical contract
+Scope: first-user Docker Compose ingress
 
 ## Canonical Proxy Choice
 
@@ -10,22 +14,22 @@ Chosen proxy: **Caddy**.
 Why this one:
 - Minimal single-node operational complexity.
 - Built-in automatic HTTPS and certificate renewal for public domains.
-- Clean reverse-proxy configuration to loopback `uvicorn`.
-- Good fit for current architecture: one app process on localhost, one public ingress point.
+- Clean reverse-proxy configuration to the private Compose service.
+- Good fit for current architecture: one API service and one public ingress point.
 
-Canonical template file:
-- `deploy/Caddyfile.example`
+Canonical configuration file:
+- `deploy/Caddyfile`
 
 ## TLS Termination Plan
 
 - TLS terminates at Caddy.
-- FastAPI/Uvicorn listens on loopback HTTP only (`127.0.0.1:8000`).
-- Public traffic reaches only Caddy (ports 80/443), never direct Uvicorn.
+- The API listens on the private Compose network (`api:8000`).
+- Public traffic reaches only Caddy (ports 80/443), never direct API or PostgreSQL.
 - For domain hosts, Caddy obtains and renews certificates automatically.
 
 ## Forwarded Headers / Trusted Proxy Notes
 
-Uvicorn launch contract (canonical):
+Historical systemd launch contract (not used by the Compose pilot):
 
 ```bash
 uvicorn api.app:app \
@@ -60,13 +64,13 @@ Canonical path contract:
 ## HTTP -> HTTPS Redirect Strategy
 
 - HTTP requests on port 80 are permanently redirected to HTTPS by Caddy automatic HTTPS behavior.
-- Uvicorn is loopback-only and not publicly exposed.
+- The API service is private and not publicly exposed.
 - Public ingress policy is HTTPS-only through Caddy.
 
 ## Security Header Baseline (S3)
 
 Canonical implementation point:
-- Proxy-level in Caddy (`deploy/Caddyfile.example`) for production responses.
+- Proxy-level in the active Caddyfile (`deploy/Caddyfile`) for production responses.
 
 Headers intentionally set by default:
 - `Strict-Transport-Security: max-age=31536000; includeSubDomains`
@@ -98,7 +102,7 @@ The check script fails if any required S3 baseline header is missing or mismatch
   - `/metrics`
   - `/llm/options`
   - `/docs`, `/redoc`, `/openapi.json`
-- Canonical route policy details: `docs/admin-debug-exposure.md`.
+- Canonical route policy details: the private-route rules in `deploy/Caddyfile`.
 - S1/S2 transport/API-surface baseline (including CORS and rate-limit scope): `docs/security-s1-s2-hardening.md`.
 
 ## Reference Basis

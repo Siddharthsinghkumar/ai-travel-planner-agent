@@ -1,5 +1,116 @@
 # Deploy-Day Runbook — llm-travel-agent
 
+> **Active first-user contract:** use the Docker Compose + PostgreSQL + Caddy
+> procedure in `deploy/README-deploy.md` below. The old AWS/systemd checklist
+> is retained after the archive boundary for historical reference only. Do not
+> execute its host-Uvicorn, SQLite, tunnel, or Caddy-edit instructions.
+
+## Active first-user checklist
+
+All commands run on the deployment host from the repository checkout. Set the
+protected Compose interpolation file once per shell:
+
+```bash
+cd ~/app
+export COMPOSE_ENV_FILE=/home/llm-agent/compose.env
+export BACKUP_DIR=/srv/levasion/backups
+```
+
+1. Provision one Linux host with Docker Engine and the Compose plugin. Keep
+   PostgreSQL, API, Prometheus, and Grafana private; only Caddy publishes 80/443.
+2. Clone the repository and stage the tested frontend artifact:
+
+   ```bash
+   cd ~/app
+   gh run download <run-id> --name frontend-levasion-dist --dir /tmp/frontend-levasion-dist
+   rm -rf frontend-levasion/dist && mv /tmp/frontend-levasion-dist frontend-levasion/dist
+   ```
+
+3. Inject the protected API environment file and Compose secret files outside
+   the checkout. In `/home/llm-agent/compose.env` (mode 600) set
+   `TRAVEL_DOMAIN`, `TLS_ACME_EMAIL`, `API_ENV_FILE`, `API_IMAGE` (tested
+   immutable digest), `FRONTEND_DIST_DIR`, `BACKUP_DIR`,
+   `POSTGRES_USER`, `POSTGRES_DB`, `DATABASE_URL`,
+   `POSTGRES_PASSWORD_FILE`, `GRAFANA_ADMIN_USER_FILE`, and
+   `GRAFANA_ADMIN_PASSWORD_FILE`. Set both pilot limits as documented in
+   `docs/environment-secrets-contract.md`.
+4. Render the configuration and inspect it without starting services:
+
+   ```bash
+   docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml config
+   rg 'reverse_proxy.*api:8000' deploy/Caddyfile
+   ```
+
+   Confirm only `caddy` has `published` ports (80/443) and that `api`,
+   `postgres`, `prometheus` and `grafana` publish none.
+5. Start the stack:
+
+   ```bash
+   docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml up -d
+   docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml ps
+   ```
+6. Run the smoke/health checks:
+
+   ```bash
+   curl -fsS https://<owner-domain>/health/live
+   curl -fsS https://<owner-domain>/health
+   BASE_URL=https://<owner-domain> scripts/deploy_smoke.sh
+   ```
+
+   **Before the first release after the initial bring-up, record the current
+   `API_IMAGE` digest.** It is the rollback target; without it a rollback means
+   rebuilding an image.
+7. Schedule the Compose-aware backup and run one restore drill. PostgreSQL is
+   private, so `pg_dump`/`pg_restore` run inside the `postgres` service and the
+   host needs no client tools:
+
+   ```bash
+   # Daily at 02:30 — /etc/cron.d/llm-travel-agent-backup
+   30 2 * * * llm-agent cd /home/llm-agent/app && COMPOSE_ENV_FILE=/home/llm-agent/compose.env BACKUP_DIR=/srv/levasion/backups /home/llm-agent/app/deploy/backup/compose_pg_backup.sh >> /var/log/llm-travel-agent-backup.log 2>&1
+
+   # Manual backup now; prints backup_path, checksum_path and manifest_path.
+   deploy/backup/compose_pg_backup.sh
+   (cd "$BACKUP_DIR" && sha256sum -c "$(ls -1t pg_backup_*.dump.sha256 | head -1)")
+
+   # Restore drill against that dump (marker seeded per docs/persistence-backups.md).
+   DUMP=$(ls -1t "$BACKUP_DIR"/pg_backup_*.dump | head -1)
+   SCRATCH_DB=llm_travel_restore_test \
+   EXPECTED_MARKER_TABLE=restore_drill_marker \
+   EXPECTED_MARKER_COLUMN=value \
+   EXPECTED_MARKER_VALUE='<value printed when seeding the marker>' \
+     deploy/backup/compose_pg_restore_test.sh "$DUMP"
+   # Must print marker_check=PASS, matching counts and "=== Restore test PASSED ==="
+   ```
+
+   Copy the `.dump`, `.sha256` and `.manifest` off-host together. See
+   `docs/persistence-backups.md`; the active restore path is PostgreSQL dump +
+   checksum + backup-bound manifest, never SQLite.
+8. Know the rollback and schema-release steps before you need them:
+
+   ```bash
+   # Code-only rollback to the prior tested digest (DB untouched).
+   START=$(date -u +%s)
+   API_IMAGE=registry.example.com/llm-travel-agent@sha256:<prior-digest> \
+     docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml up -d api
+   curl -fsS https://<owner-domain>/health/live
+   echo "rollback_elapsed_seconds=$(( $(date -u +%s) - START ))"
+   ```
+
+   Any release that can change schema takes a backup first, then optionally
+   runs the operator-run pilot migration
+   (`... exec -T api python -m core.pilot_schema_migrations --confirm-pilot-migration`).
+   Startup only creates missing tables and a fixed list of columns; it does not
+   alter existing tables. Full procedure: `docs/persistence-backups.md`.
+
+`deploy/backup/pg_backup.sh` and `deploy/backup/pg_restore_test.sh` are the
+legacy host-client scripts; they cannot reach the private Compose database.
+Use the `compose_pg_*` wrappers above.
+
+## Historical AWS/systemd archive (do not execute for the pilot)
+
+Everything below this boundary is retained as historical context from an old
+AWS/systemd deployment. It is not the canonical topology or restore path.
+
 > **Consolidated checklist stitching all `deploy/` artifacts into one ordered sequence.**
 > Each step links its source README and gives the literal command. ⛔ = Sid's account/key needed.
 > NO new logic, NO secrets — this is an index over what already exists.
@@ -267,12 +378,12 @@ kill %1 2>/dev/null || true
 
 ---
 
-## Step 13: Grafana — real scrape data screenshot
+## Step 13: Grafana — legacy checklist (not public in pilot)
 
 > Source: M2-T8, `deploy/compose.prod.yml`
 
 ```bash
-# Grafana is at https://grafana.<your-domain> (basic auth per Caddyfile)
+# Pilot Grafana is private; use an operator SSH tunnel to the Compose service.
 # ⛔ Sid: open in browser, log in, confirm Prometheus data source shows real scrape data
 # Take screenshot — this kills F-006 (local empty-Grafana-window claim)
 ```
@@ -282,6 +393,14 @@ kill %1 2>/dev/null || true
 ## Step 14: Backups + EXECUTED restore test
 
 > Source: `deploy/backup/pg_backup.sh`, `deploy/backup/pg_restore_test.sh`, M2-T9
+>
+> ⚠️ **SUPERSEDED for the Compose pilot.** These are the legacy, non-Compose
+> host-client scripts: they need `pg_dump`/`psql` on the host and a reachable
+> database port, and the production overlay publishes none. The active
+> procedure is step 7 of the checklist above
+> (`deploy/backup/compose_pg_backup.sh` + `deploy/backup/compose_pg_restore_test.sh`),
+> documented in `docs/persistence-backups.md`. The commands below are kept as
+> historical reference only.
 
 ```bash
 # On the box:
@@ -293,12 +412,12 @@ export PGHOST=localhost PGPORT=5432 PGUSER=<from .env> PGPASSWORD=<from .env> PG
 # Take a backup
 deploy/backup/pg_backup.sh
 
-# EXECUTE the restore test (restores into scratch DB, compares row counts)
-deploy/backup/pg_restore_test.sh /var/backups/llm-travel-agent/pg_backup_*.dump
+# Execute the restore test with an explicit dump; its .dump.manifest must exist
+# beside it. Existing scratch DBs are never dropped by default.
+deploy/backup/pg_restore_test.sh /var/backups/llm-travel-agent/pg_backup_<UTC>.dump
 # Must show row-count match per table and "Restore test PASSED"
 
-# Install cron for nightly backups
-sudo cp deploy/backup/llm-backup.cron /etc/cron.d/llm-travel-agent-backup
+# Schedule pg_backup.sh with an operator-managed timer/cron.
 ```
 
 ---
