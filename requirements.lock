@@ -77,24 +77,24 @@ langchain-protocol==0.0.22
     # via
     #   langchain-core
     #   langgraph-sdk
-langgraph==1.3.1
+langgraph==1.3.2
     # via -r requirements.txt
 langgraph-checkpoint==4.3.2
     # via
     #   langgraph
     #   langgraph-checkpoint-postgres
     #   langgraph-prebuilt
-langgraph-checkpoint-postgres==3.2.1
+langgraph-checkpoint-postgres==3.3.0
     # via -r requirements.txt
 langgraph-prebuilt==1.1.3
     # via langgraph
-langgraph-sdk==0.4.15
+langgraph-sdk==0.4.16
     # via langgraph
-langsmith==0.16.10
+langsmith==0.16.12
     # via langchain-core
 openai==1.84.0
     # via -r requirements.txt
-orjson==3.13.0
+meteorjson==3.13.0
     # via
     #   langgraph-checkpoint-postgres
     #   langgraph-sdk
