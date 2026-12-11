@@ -430,7 +430,6 @@ jobs:
        inputs.run_image_gates == true)
     outputs:
       digest: ${{ steps.build.outputs.digest }}
-      image: ${{ steps.meta.outputs.image }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -503,6 +502,8 @@ jobs:
     needs: [image-build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent
     if: >-
       (github.event_name == 'push' &&
        github.ref == 'refs/heads/dev' &&
@@ -519,7 +520,7 @@ jobs:
       - name: Scan the tested digest
         uses: aquasecurity/trivy-action@0.35.0
         with:
-          image-ref: ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
+          image-ref: ${{ env.IMAGE_REPOSITORY }}@${{ needs.image-build.outputs.digest }}
           format: table
           output: trivy-image-scan.txt
           exit-code: 1
@@ -540,6 +541,8 @@ jobs:
     needs: [image-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent
     if: >-
       (github.event_name == 'push' &&
        github.ref == 'refs/heads/dev' &&
@@ -556,7 +559,7 @@ jobs:
       - name: Generate CycloneDX SBOM for tested digest
         uses: anchore/sbom-action@v0.17.8
         with:
-          image: ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
+          image: ${{ env.IMAGE_REPOSITORY }}@${{ needs.image-build.outputs.digest }}
           format: cyclonedx-json
           output-file: image-sbom.cdx.json
           upload-artifact: false
@@ -587,6 +590,8 @@ jobs:
       needs.image-sbom.result == 'success' &&
       needs.auto-merge.result == 'success'
     environment: production
+    env:
+      IMAGE_REPOSITORY: ${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent
     steps:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -599,11 +604,10 @@ jobs:
         # `latest` must be retagged from the digest that was built once, scanned
         # and SBOM'd. Anything else (a tag, an empty value) is refused here.
         env:
-          IMAGE: ${{ needs.image-build.outputs.image }}
           DIGEST: ${{ needs.image-build.outputs.digest }}
         run: |
           set -euo pipefail
-          test -n "$IMAGE" || { echo "::error::image-build produced no image reference" >&2; exit 1; }
+          test -n "$IMAGE_REPOSITORY" || { echo "::error::DockerHub image repository is empty" >&2; exit 1; }
           case "$DIGEST" in
             sha256:*) ;;
             *) echo "::error::refusing to promote non-digest source '$DIGEST'" >&2; exit 1 ;;
@@ -612,14 +616,14 @@ jobs:
             echo "::error::digest '$DIGEST' is not a 64-hex sha256 digest" >&2
             exit 1
           fi
-          echo "promotion source: $IMAGE@$DIGEST"
+          echo "promotion source: $IMAGE_REPOSITORY@$DIGEST"
       - name: Promote scanned digest to latest
         run: |
           docker buildx imagetools create \
-            --tag ${{ needs.image-build.outputs.image }}:latest \
-            ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
+            --tag "$IMAGE_REPOSITORY:latest" \
+            "$IMAGE_REPOSITORY@${{ needs.image-build.outputs.digest }}"
       - name: Record promoted digest
         run: |
           echo "tested_revision=${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
           echo "promoted_digest=${{ needs.image-build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
-          docker buildx imagetools inspect ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
+          docker buildx imagetools inspect "$IMAGE_REPOSITORY@${{ needs.image-build.outputs.digest }}"
