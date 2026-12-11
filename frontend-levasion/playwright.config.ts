@@ -13,7 +13,7 @@ export default defineConfig({
   use: {
     actionTimeout: 0,
     trace: 'on-first-retry',
-    baseURL: 'http://localhost:5173',
+    baseURL: 'http://127.0.0.1:5174',
   },
   projects: [
     {
@@ -23,14 +23,26 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'npm run dev',
-      port: 5173,
-      reuseExistingServer: !process.env.CI,
+      command: 'npm run dev -- --host 127.0.0.1 --port 5174 --strictPort',
+      url: 'http://127.0.0.1:5174',
+      reuseExistingServer: false,
+      env: { VITE_API_BASE_URL: 'http://127.0.0.1:8010' },
     },
     {
-      command: 'cd .. && venv/bin/uvicorn api.app:app --port 8000',
-      port: 8000,
-      reuseExistingServer: !process.env.CI,
-    }
+      command: 'venv/bin/python tests/pilot_server.py',
+      url: 'http://127.0.0.1:8010/health/live',
+      reuseExistingServer: false,
+      cwd: '..',
+      timeout: 120000,
+      env: {
+        AUTH_BEARER_TOKENS: 'invited_traveler:fake-pilot-invite-token-not-real',
+        ALLOWED_ORIGINS: 'http://127.0.0.1:5174',
+        TESTING: '1',
+        AUTH_DISABLE: '0',
+        PLANNER_PREWARM: '0',
+        LLM_MODE: 'ollama_only',
+        USE_CLOUD_LLM: '0',
+      },
+    },
   ]
 });

@@ -1,10 +1,8 @@
-//src/lib/api.ts
 export const API_BASE =
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+  (import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? "http://127.0.0.1:8000" : window.location.origin)).replace(/\/+$/, "");
 const AUTH_STORAGE_KEY = "travelyst_auth_token";
 const AUTH_LEGACY_STORAGE_KEYS = ["AUTH_TOKEN", "auth_token"];
 const AUTH_TOKEN_STORAGE_KEYS = [AUTH_STORAGE_KEY, ...AUTH_LEGACY_STORAGE_KEYS];
-const AUTH_TOKEN_FROM_ENV = String(import.meta.env.VITE_AUTH_TOKEN || "").trim();
 export const BOOKING_AUTH_TOKEN_CHANGED_EVENT = "travelyst:booking-auth-token-changed";
 type RequestAuthMode = "auto" | "omit";
 type RequestOptions = {
@@ -14,6 +12,20 @@ type RequestOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
 };
+
+export class ApiError extends Error {
+  status: number;
+  data: unknown;
+  retryAfterSeconds?: number;
+
+  constructor(message: string, status: number, data: unknown, retryAfterSeconds?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.data = data;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 function normalizeAuthToken(raw: string): string {
   const trimmed = String(raw || "").trim();
@@ -26,7 +38,7 @@ function normalizeAuthToken(raw: string): string {
   return bearerPrefix.test(unquoted) ? unquoted.replace(bearerPrefix, "").trim() : unquoted;
 }
 
-let runtimeAuthToken = normalizeAuthToken(AUTH_TOKEN_FROM_ENV);
+let runtimeAuthToken = "";
 
 export function getConfiguredAuthToken(): string {
   if (typeof window !== "undefined" && window.localStorage) {
@@ -41,8 +53,6 @@ export function getConfiguredAuthToken(): string {
       return fromStorage;
     }
   }
-  if (runtimeAuthToken) return runtimeAuthToken;
-  runtimeAuthToken = normalizeAuthToken(AUTH_TOKEN_FROM_ENV);
   return runtimeAuthToken;
 }
 
@@ -105,6 +115,41 @@ function extractErrorDetail(data: unknown, fallback: string): string {
   return fallback;
 }
 
+function allowanceData(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object") return null;
+  const body = value as Record<string, unknown>;
+  const allowance = body.allowance;
+  if (allowance && typeof allowance === "object") return allowance as Record<string, unknown>;
+  const code = [body.error, body.error_code, body.failure_reason].find((item) => typeof item === "string");
+  return typeof code === "string" && /(?:pilot|traveler).*allowance|allowance.*(?:pilot|traveler)/i.test(code) ? body : null;
+}
+
+export function pilotAllowanceMessage(value: unknown, retryAfterSeconds?: number): string | null {
+  const body = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const allowance = allowanceData(value) || allowanceData(body.detail);
+  const code = [body.error, body.error_code, body.failure_reason, allowance?.error].find((item) => typeof item === "string") || "";
+  if (!allowance && !/(?:pilot|traveler).*allowance|allowance.*(?:pilot|traveler)/i.test(code)) return null;
+
+  const isTraveler = [body.error, body.error_code, body.failure_reason, body.failure_domain, allowance?.error]
+    .some((item) => typeof item === "string" && /traveler/i.test(item));
+  const prefix = isTraveler
+    ? "Your search allowance is temporarily used up."
+    : "Searches are temporarily paused because this pilot has reached its monthly allowance.";
+  const rawReset = allowance?.reset_at;
+  if (typeof rawReset === "string") {
+    const reset = new Date(rawReset);
+    if (!Number.isNaN(reset.getTime())) {
+      return `${prefix} You can try again after ${reset.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}.`;
+    }
+  }
+  if (typeof retryAfterSeconds === "number" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    const rounded = Math.max(1, Math.ceil(retryAfterSeconds));
+    const unit = rounded === 1 ? "second" : "seconds";
+    return `${prefix} Please try again in about ${rounded} ${unit}.`;
+  }
+  return `${prefix} Please try again later.`;
+}
+
 export function resolveApiUrl(url: string): string {
   const raw = (url || "").trim();
   if (!raw) return raw;
@@ -138,7 +183,8 @@ export async function postJson<T>(
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const detail = extractErrorDetail(data, `HTTP Error ${resp.status}`);
-      throw new Error(detail);
+      const retryAfter = Number(resp.headers.get("Retry-After"));
+      throw new ApiError(detail, resp.status, data, Number.isFinite(retryAfter) ? retryAfter : undefined);
     }
     return data as T;
   } finally {
