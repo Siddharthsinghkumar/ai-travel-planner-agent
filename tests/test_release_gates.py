@@ -315,8 +315,24 @@ def test_auto_merge_requires_the_release_gates(jobs: dict) -> None:
     assert "git merge-base --is-ancestor origin/main origin/dev" in scripts
 
 
-def test_image_only_jobs_are_dev_only(jobs: dict) -> None:
-    """Registry work must not run on a main push (main is only ever merged into)."""
-    for name in ("image-build", "image-scan", "image-sbom", "promote", "auto-merge"):
+def test_registry_jobs_have_explicit_release_paths(jobs: dict) -> None:
+    """Registry work is dev-push gated, with an explicit release dispatch exception."""
+    dev_push = (
+        "github.event_name == 'push' && github.ref == 'refs/heads/dev' && "
+        "vars.CI_RELEASE_AUTOMATION == 'enabled'"
+    )
+    manual_release = (
+        "github.event_name == 'workflow_dispatch' && "
+        "startsWith(github.ref, 'refs/heads/release/') && "
+        "inputs.run_image_gates == true"
+    )
+    for name in ("image-build", "image-scan", "image-sbom"):
         condition = _normalise(jobs[name].get("if", ""))
-        assert condition.startswith(DEV_ONLY), f"{name} should be restricted to dev pushes"
+        assert dev_push in condition, f"{name} must support owner-enabled dev pushes"
+        assert manual_release in condition, f"{name} must support only explicit release dispatches"
+        assert "pull_request" not in condition
+
+    for name in ("promote", "auto-merge"):
+        condition = _normalise(jobs[name].get("if", ""))
+        assert condition.startswith(dev_push), f"{name} should be restricted to dev pushes"
+        assert "workflow_dispatch" not in condition
