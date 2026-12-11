@@ -11,10 +11,23 @@ WORKDIR /app
 ENV PIP_NO_CACHE_DIR=1
 ENV PIP_DEFAULT_TIMEOUT=120
 
-COPY requirements.txt /app/requirements.txt
+COPY requirements.lock /app/requirements.lock
 
 RUN python -m pip install --upgrade pip setuptools wheel \
-    && python -m pip install -r /app/requirements.txt
+    && python -m pip install -r /app/requirements.lock
+
+########################
+# Frontend Builder Stage
+########################
+FROM node:22-slim AS frontend-builder
+
+WORKDIR /app/frontend-levasion
+
+COPY frontend-levasion/package.json frontend-levasion/package-lock.json ./
+RUN npm ci --include=dev --no-audit --no-fund
+
+COPY frontend-levasion/ ./
+RUN npm run build
 
 ########################
 # Runtime Stage
@@ -30,6 +43,7 @@ WORKDIR /app
 RUN apt-get -o Acquire::ForceIPv4=true update && \
     apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends \
     curl ca-certificates \
+    && apt-get -o Acquire::ForceIPv4=true upgrade -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
@@ -39,8 +53,20 @@ RUN groupadd -r app && useradd -r -g app app \
 # Copy installed python packages
 COPY --from=builder /usr/local /usr/local
 
+# The base image can leave an older setuptools metadata copy behind the builder layer.
+RUN find /usr/local/lib/python3.12/site-packages -maxdepth 1 -name 'setuptools-*.dist-info' -exec rm -rf {} + \
+    && python -m pip install --no-cache-dir --upgrade --force-reinstall "setuptools>=78.1.1" \
+    && rm -rf /usr/local/lib/python3.12/site-packages/pip \
+              /usr/local/lib/python3.12/site-packages/pip-*.dist-info \
+              /usr/local/bin/pip \
+              /usr/local/bin/pip3 \
+              /usr/local/bin/pip3.12
+
 # Copy application
 COPY --chown=app:app . /app
+
+# Copy the production UI artifact built from the same npm lock
+COPY --from=frontend-builder --chown=app:app /app/frontend-levasion/dist /app/frontend-levasion/dist
 
 USER app
 
