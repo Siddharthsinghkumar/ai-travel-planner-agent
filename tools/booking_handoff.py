@@ -699,6 +699,37 @@ def _artifact_log_id(artifact_id: str) -> str:
     return artifact_id[:12]
 
 
+def _purge_post_handoff_artifacts_persistent() -> int:
+    """Delete consumed or expired POST artifacts, retaining live ones."""
+    session = SessionLocal()
+    try:
+        now = _utc_now()
+        deleted = session.query(PostHandoffArtifact).filter(
+            or_(
+                PostHandoffArtifact.consumed_at.is_not(None),
+                PostHandoffArtifact.expires_at <= now,
+            )
+        ).delete(synchronize_session=False)
+        session.commit()
+        return int(deleted or 0)
+    except Exception as exc:
+        session.rollback()
+        logger.warning(
+            "booking_post_bridge_artifact_purge_failed",
+            extra={"exception_type": type(exc).__name__},
+        )
+        return 0
+    finally:
+        session.close()
+
+
+def purge_post_handoff_artifacts() -> int:
+    """Opportunistically remove unusable in-memory and persistent artifacts."""
+    with _handoff_cache_lock:
+        _post_handoff_artifacts.expire()
+    return _purge_post_handoff_artifacts_persistent()
+
+
 def _store_post_handoff_artifact_persistent(
     *,
     artifact_id: str,
@@ -854,6 +885,7 @@ def register_post_handoff_artifact(
         return None
     if post_data in (None, "", {}, []):
         return None
+    purge_post_handoff_artifacts()
     # booking_request POST artifacts often use Google travel/clk endpoints.
     # They are not exposed directly to clients; they are consumed through our
     # one-time bridge and then auto-submitted as POST.
@@ -948,6 +980,7 @@ def consume_post_handoff_artifact_with_diagnostics(
             outcome=diagnostics["consume_outcome"],
         )
         logger.info("booking_post_bridge_consume_outcome", extra=diagnostics)
+        purge_post_handoff_artifacts()
         return consumed, diagnostics
 
     artifact, lookup_result = _consume_post_handoff_artifact_persistent_with_result(artifact_id)
@@ -962,6 +995,7 @@ def consume_post_handoff_artifact_with_diagnostics(
         outcome=diagnostics["consume_outcome"],
     )
     logger.info("booking_post_bridge_consume_outcome", extra=diagnostics)
+    purge_post_handoff_artifacts()
     return artifact, diagnostics
 
 

@@ -45,6 +45,7 @@ import agents.planner_agent as planner_agent
 # Import exceptions through service layer to avoid direct tool imports at API layer
 from api.services_exceptions import AirlineAPIError, WeatherAPIError
 from core.pilot_allowance import PilotAllowanceExceeded
+from core.pilot_release_gate import validate_production_pilot_caps
 from core.traveler_allowance import TravelerAllowanceExceeded
 from core.http_client import close_client
 from core.request_context import set_request_id, get_request_id, set_principal_id, reset_principal_id
@@ -108,6 +109,12 @@ ASK_RECENT_COMPLETION_MAX_ENTRIES_DEFAULT = max(
 )
 ASK_RATE_LIMIT_WINDOW_SECONDS_DEFAULT = max(1, get_env_int("ASK_RATE_LIMIT_WINDOW_SECONDS", 60))
 ASK_RATE_LIMIT_PER_WINDOW_DEFAULT = max(1, get_env_int("ASK_RATE_LIMIT_PER_WINDOW", 30))
+ANALYTICS_RATE_LIMIT_WINDOW_SECONDS_DEFAULT = max(
+    1, get_env_int("ANALYTICS_RATE_LIMIT_WINDOW_SECONDS", 60)
+)
+ANALYTICS_RATE_LIMIT_PER_WINDOW_DEFAULT = max(
+    1, get_env_int("ANALYTICS_RATE_LIMIT_PER_WINDOW", 120)
+)
 ASK_ASYNC_RATE_LIMIT_PER_WINDOW_DEFAULT = max(
     1,
     get_env_int("ASK_ASYNC_RATE_LIMIT_PER_WINDOW", 10),
@@ -200,6 +207,23 @@ def _resolve_ask_rate_limit_per_window() -> int:
     return max(1, get_env_int("ASK_RATE_LIMIT_PER_WINDOW", ASK_RATE_LIMIT_PER_WINDOW_DEFAULT))
 
 
+def _resolve_analytics_rate_limit_window_seconds() -> int:
+    return max(
+        1,
+        get_env_int(
+            "ANALYTICS_RATE_LIMIT_WINDOW_SECONDS",
+            ANALYTICS_RATE_LIMIT_WINDOW_SECONDS_DEFAULT,
+        ),
+    )
+
+
+def _resolve_analytics_rate_limit_per_window() -> int:
+    return max(
+        1,
+        get_env_int("ANALYTICS_RATE_LIMIT_PER_WINDOW", ANALYTICS_RATE_LIMIT_PER_WINDOW_DEFAULT),
+    )
+
+
 def _resolve_ask_async_rate_limit_per_window() -> int:
     return max(
         1,
@@ -240,6 +264,15 @@ def _ensure_ask_rate_limiter(app: FastAPI) -> SlidingWindowRateLimiter:
         sensitive=True,
     )
     app.state.ask_rate_limiter = limiter
+    return limiter
+
+
+def _ensure_analytics_rate_limiter(app: FastAPI) -> SlidingWindowRateLimiter:
+    limiter = getattr(app.state, "analytics_rate_limiter", None)
+    if isinstance(limiter, SlidingWindowRateLimiter):
+        return limiter
+    limiter = SlidingWindowRateLimiter(max_keys=100, sensitive=True)
+    app.state.analytics_rate_limiter = limiter
     return limiter
 
 
@@ -1246,6 +1279,7 @@ async def lifespan(app: FastAPI):
     app.state.ask_rate_limiter = SlidingWindowRateLimiter(
         max_keys=max(500, get_env_int("ASK_RATE_LIMIT_MAX_KEYS", 10000))
     )
+    app.state.analytics_rate_limiter = SlidingWindowRateLimiter(max_keys=100, sensitive=True)
     app.state.price_tracker_enabled = get_env_bool("PRICE_TRACKER_ENABLED", default=True)
     app.state.price_tracker_status = {
         "enabled": bool(app.state.price_tracker_enabled),
@@ -1260,6 +1294,9 @@ async def lifespan(app: FastAPI):
     setup_structlog()
     setup_signal_handlers()
     deprecated_env_detected = _emit_deprecated_config_warnings()
+
+    if get_env_bool("PILOT_RELEASE_GATE", default=False):
+        validate_production_pilot_caps()
 
     def _validate_secret_runtime_config() -> None:
         if not get_env_bool("ENFORCE_SECRET_ENV_VALIDATION", default=False):
@@ -3027,6 +3064,22 @@ class PilotAnalyticsEventRequest(BaseModel):
 @app.post("/analytics/event", status_code=204)
 async def pilot_analytics_event(req: PilotAnalyticsEventRequest, request: Request):
     """Record one anonymous pilot event. Only fixed event names are accepted."""
+    decision = await _ensure_analytics_rate_limiter(app).check(
+        "public_analytics",
+        limit=_resolve_analytics_rate_limit_per_window(),
+        window_seconds=_resolve_analytics_rate_limit_window_seconds(),
+    )
+    if not decision.allowed:
+        response = JSONResponse(
+            status_code=429,
+            content={
+                "detail": "Analytics admission is temporarily saturated. Please retry.",
+            },
+        )
+        response.headers["Retry-After"] = str(decision.retry_after_seconds)
+        response.headers["X-Analytics-Admission"] = "rate_limited"
+        return response
+
     response = Response(status_code=204)
     try:
         if req.event == "visit":
@@ -3044,8 +3097,12 @@ async def pilot_analytics_event(req: PilotAnalyticsEventRequest, request: Reques
             )
         else:
             pilot_analytics.record_event(req.event)
-    except Exception:
+    except Exception as exc:
         logger.warning("pilot_analytics_event_failed", extra={"event": req.event})
+        raise HTTPException(
+            status_code=503,
+            detail="Analytics persistence is temporarily unavailable.",
+        ) from exc
     return response
 
 

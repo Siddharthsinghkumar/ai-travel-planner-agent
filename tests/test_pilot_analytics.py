@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 
 import core.pilot_analytics as pilot_analytics
+from api.app import app
+from core.rate_limiter import SlidingWindowRateLimiter
 
 
 def _today() -> str:
@@ -68,3 +70,32 @@ def test_visit_cookie_records_return_only_on_later_day(client, pilot_allowance_d
     second = client.post("/analytics/event", json={"event": "visit"})
     assert second.status_code == 204
     assert pilot_analytics.snapshot_counts(today)["return_visit"] == 1
+
+
+def test_event_endpoint_has_process_global_admission_cap(client, pilot_allowance_db, monkeypatch):
+    pilot_analytics._reset_state_for_tests()
+    pilot_analytics.reset_for_tests()
+    app.state.analytics_rate_limiter = SlidingWindowRateLimiter(max_keys=100, sensitive=True)
+    monkeypatch.setenv("ANALYTICS_RATE_LIMIT_PER_WINDOW", "1")
+    today = _today()
+
+    accepted = client.post("/analytics/event", json={"event": "search_submitted"})
+    rejected = client.post("/analytics/event", json={"event": "search_submitted"})
+
+    assert accepted.status_code == 204
+    assert rejected.status_code == 429
+    assert rejected.headers["Retry-After"]
+    assert pilot_analytics.snapshot_counts(today)["search_submitted"] == 1
+
+
+def test_event_endpoint_reports_persistence_failure(client, pilot_allowance_db, monkeypatch):
+    app.state.analytics_rate_limiter = SlidingWindowRateLimiter(max_keys=100, sensitive=True)
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(pilot_analytics, "record_event", fail)
+    response = client.post("/analytics/event", json={"event": "search_submitted"})
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Analytics persistence is temporarily unavailable."

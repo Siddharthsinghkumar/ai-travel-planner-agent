@@ -54,6 +54,10 @@ services:
     ports: !reset []
     expose:
       - "8000"
+    environment:
+      # This literal override wins over API_ENV_FILE and cannot be disabled by
+      # a server-side env-file typo.
+      PILOT_RELEASE_GATE: "1"
     env_file:
       - ${API_ENV_FILE:-.env}
     logging:
