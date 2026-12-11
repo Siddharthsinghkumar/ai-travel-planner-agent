@@ -38,7 +38,7 @@ export BACKUP_DIR=/srv/levasion/backups
 
    ```bash
    docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml config
-   rg 'reverse_proxy.*api:8000' deploy/Caddyfile
+   grep -n 'reverse_proxy.*api:8000' deploy/Caddyfile
    ```
 
    Confirm only `caddy` has `published` ports (80/443) and that `api`,

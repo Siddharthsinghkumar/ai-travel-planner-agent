@@ -143,9 +143,14 @@ def run_preflight(env: Mapping[str, str] | None = None) -> dict[str, object]:
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", values.get("TLS_ACME_EMAIL", "").strip()):
         errors.append("TLS_ACME_EMAIL must be present as an email address")
     for name in ("API_ENV_FILE", "POSTGRES_PASSWORD_FILE"):
-        if not values.get(name, "").strip():
+        raw_path = values.get(name, "").strip()
+        if not raw_path:
             errors.append(f"{name} is required")
+        elif not Path(raw_path).is_file():
+            errors.append(f"{name} must point to an existing file")
     mode = values.get("LLM_MODE", "ollama_first").strip().lower()
+    if mode not in {"ollama_only", "cloud_only", "cloud_first", "ollama_first"}:
+        errors.append("LLM_MODE must be ollama_only, cloud_only, cloud_first or ollama_first")
     if mode in {"cloud_only", "cloud_first", "ollama_first"} and not any(
         key.endswith("_KEY_1") and values.get(key, "").strip() for key in ("OPENAI_KEY_1", "GEMINI_KEY_1", "NIM_KEY_1", "GROQ_KEY_1")
     ) and mode != "ollama_first":
@@ -156,7 +161,9 @@ def run_preflight(env: Mapping[str, str] | None = None) -> dict[str, object]:
         errors.append("FRONTEND_DIST_DIR is required")
     else:
         dist = Path(frontend_dist)
-        if not dist.is_dir() or not (dist / "index.html").is_file() or not any((dist / "assets").glob("*")):
+        if not dist.is_absolute():
+            errors.append("FRONTEND_DIST_DIR must be an absolute path")
+        elif not dist.is_dir() or not (dist / "index.html").is_file() or not any((dist / "assets").glob("*")):
             errors.append("FRONTEND_DIST_DIR must contain index.html and built assets")
         else:
             external.append("frontend directory contents are present locally; deployed frontend identity requires release evidence")

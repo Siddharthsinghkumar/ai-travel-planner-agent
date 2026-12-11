@@ -120,6 +120,10 @@ docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/co
 docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml \
   exec -T api python -m core.pilot_schema_migrations --confirm-pilot-migration
 
+# Record the image reference currently running before replacing it.
+docker inspect --format '{{.Config.Image}}' \
+  "$(docker compose --env-file "$COMPOSE_ENV_FILE" -f docker-compose.yml -f deploy/compose.prod.yml ps -q api)"
+
 # Code-only rollback to the prior tested digest; the database is untouched.
 START=$(date -u +%s)
 API_IMAGE=<registry>/llm-travel-agent@sha256:<prior-digest> \

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -58,3 +60,26 @@ def test_main_does_not_print_token(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     assert token not in captured.out
     assert token not in captured.err
+
+
+def test_documented_script_invocation_works_without_pythonpath(tmp_path):
+    output = tmp_path / "mapping.env"
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--count", "1", "--output", str(output)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert output.exists()
+    assert os.stat(output).st_mode & 0o777 == 0o600
+    token = output.read_text(encoding="utf-8").strip().split(":", 1)[1]
+    assert token
+    assert token not in result.stdout
+    assert token not in result.stderr

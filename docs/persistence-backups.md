@@ -387,7 +387,7 @@ curl -fsS https://<owner-domain>/health
 
 # 6. Record elapsed recovery time.
 END=$(date -u +%s)
-echo "recovery_elapsed_seconds=$((END-START))" | tee -a /var/log/levasion-recovery.log
+echo "recovery_elapsed_seconds=$((END-START))" | tee -a "${BACKUP_DIR:-/var/backups/llm-travel-agent}/recovery.log"
 ```
 
 ## Rollback
@@ -413,7 +413,7 @@ curl -fsS https://<owner-domain>/health
 curl -fsS -o /dev/null -w '%{http_code}\n' https://<owner-domain>/planner
 
 END=$(date -u +%s)
-echo "rollback_elapsed_seconds=$((END-START))" | tee -a /var/log/levasion-recovery.log
+echo "rollback_elapsed_seconds=$((END-START))" | tee -a "${BACKUP_DIR:-/var/backups/llm-travel-agent}/recovery.log"
 ```
 
 `API_IMAGE` in the shell overrides the value in the Compose env file, so this
