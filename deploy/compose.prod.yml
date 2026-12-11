@@ -2,27 +2,43 @@
 # Overrides docker-compose.yml for single-node production.
 # Usage: docker compose -f docker-compose.yml -f deploy/compose.prod.yml up -d
 #
-# Placeholders (⛔ Sid replaces before deploy):
-#   TRAVEL_DOMAIN          = public domain
-#   TLS_ACME_EMAIL         = ops email
-#   GRAFANA_DOMAIN         = grafana subdomain
-#   GRAFANA_BASIC_AUTH     = caddy hash-password output
+# Required server-side inputs:
+#   TRAVEL_DOMAIN, TLS_ACME_EMAIL
+#   API_IMAGE (tested digest/tag), API_ENV_FILE
+#   DATABASE_URL, POSTGRES_PASSWORD_FILE
+#   FRONTEND_DIST_DIR (ABSOLUTE host path of the built frontend-levasion/dist)
+#   BACKUP_DIR (host backup path), Grafana secret files
+#
+# Only Caddy publishes host ports. PostgreSQL, API, Prometheus and Grafana stay
+# on the private Compose network. Grafana is reached through an SSH tunnel.
+#
+# FRONTEND_DIST_DIR is required and must be absolute on purpose. When it was
+# optional with the relative default ./frontend-levasion/dist, Compose resolved
+# that default against its *project directory*: running the overlay from a
+# different project directory (e.g. --project-directory deploy, or a wrapper that
+# cds elsewhere) silently mounted an empty/nonexistent directory at /srv, so
+# Caddy's file_server answered every SPA route with a bare 404 while /health/*
+# still reached the API. Requiring the variable makes a missing UI artifact fail
+# at `docker compose config`/`up` time instead of in production traffic.
 
 services:
   caddy:
     image: caddy:2
     container_name: llm-travel-caddy
     restart: always
+    depends_on:
+      - api
     ports:
       - "80:80"
       - "443:443"
     environment:
       TRAVEL_DOMAIN: ${TRAVEL_DOMAIN:?Set TRAVEL_DOMAIN}
       TLS_ACME_EMAIL: ${TLS_ACME_EMAIL:?Set TLS_ACME_EMAIL}
-      GRAFANA_DOMAIN: ${GRAFANA_DOMAIN:?Set GRAFANA_DOMAIN}
-      GRAFANA_BASIC_AUTH: ${GRAFANA_BASIC_AUTH:?Set GRAFANA_BASIC_AUTH}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Absolute path; see the FRONTEND_DIST_DIR note in the header. Must contain
+      # index.html and assets/ — an empty mount is served as 404 by file_server.
+      - ${FRONTEND_DIST_DIR:?Set FRONTEND_DIST_DIR to the absolute host path of the built frontend-levasion/dist}:/srv:ro
       - caddy_data:/data
       - caddy_config:/config
     logging:
@@ -32,9 +48,18 @@ services:
         max-file: "10"
 
   api:
+    image: ${API_IMAGE:?Set API_IMAGE to the tested image digest/tag}
+    build: !reset null
     restart: always
-    ports:
-      - "127.0.0.1:8000:8000"
+    ports: !reset []
+    expose:
+      - "8000"
+    environment:
+      # This literal override wins over API_ENV_FILE and cannot be disabled by
+      # a server-side env-file typo.
+      PILOT_RELEASE_GATE: "1"
+    env_file:
+      - ${API_ENV_FILE:-.env}
     logging:
       driver: json-file
       options:
@@ -43,11 +68,26 @@ services:
 
   postgres:
     restart: always
+    ports: !reset []
+    expose:
+      - "5432"
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/var/backups/llm-travel-agent
     logging:
       driver: json-file
       options:
         max-size: "20m"
         max-file: "5"
+
+  prometheus:
+    ports: !reset []
+    expose:
+      - "9090"
+
+  grafana:
+    ports: !reset []
+    expose:
+      - "3000"
 
 volumes:
   caddy_data:

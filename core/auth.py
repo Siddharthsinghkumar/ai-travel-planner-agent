@@ -76,17 +76,25 @@ def _tokens_from_json(raw: str) -> Dict[str, str]:
     if not isinstance(data, dict):
         return {}
     mapping: Dict[str, str] = {}
+    ambiguous_tokens: set[str] = set()
     for principal_id, token in data.items():
         p = str(principal_id or "").strip()
         t = str(token or "").strip()
-        if p and t:
-            mapping[t] = p
+        if not p or not t or t in ambiguous_tokens:
+            continue
+        previous = mapping.get(t)
+        if previous is not None and previous != p:
+            mapping.pop(t, None)
+            ambiguous_tokens.add(t)
+            continue
+        mapping[t] = p
     return mapping
 
 
 def _tokens_from_csv(raw: str) -> Dict[str, str]:
     """Parse AUTH_BEARER_TOKENS as `principal_a:token_a,principal_b:token_b`."""
     mapping: Dict[str, str] = {}
+    ambiguous_tokens: set[str] = set()
     for chunk in str(raw or "").split(","):
         item = chunk.strip()
         if not item:
@@ -96,22 +104,50 @@ def _tokens_from_csv(raw: str) -> Dict[str, str]:
             continue
         p = principal.strip()
         t = token.strip()
-        if p and t:
-            mapping[t] = p
+        # A colon is the CSV field separator; accepting one in the token
+        # makes malformed entries ambiguous.  Duplicate token values for
+        # different principals must fail closed rather than silently granting
+        # whichever principal happened to appear last.
+        if not p or not t or ":" in t or t in ambiguous_tokens:
+            continue
+        previous = mapping.get(t)
+        if previous is not None and previous != p:
+            mapping.pop(t, None)
+            ambiguous_tokens.add(t)
+            continue
+        mapping[t] = p
     return mapping
+
+
+def _merge_token_maps(*maps: Dict[str, str]) -> Dict[str, str]:
+    """Merge configured token maps, removing cross-source ambiguities."""
+
+    merged: Dict[str, str] = {}
+    ambiguous_tokens: set[str] = set()
+    for current in maps:
+        for token, principal in current.items():
+            if token in ambiguous_tokens:
+                continue
+            previous = merged.get(token)
+            if previous is not None and previous != principal:
+                merged.pop(token, None)
+                ambiguous_tokens.add(token)
+                continue
+            merged[token] = principal
+    return merged
 
 
 def _token_to_principal() -> Dict[str, str]:
     # Preferred explicit mappings
     json_map = _tokens_from_json(get_env_str("AUTH_BEARER_TOKENS_JSON", "") or "")
     csv_map = _tokens_from_csv(get_env_str("AUTH_BEARER_TOKENS", "") or "")
-    merged = {**json_map, **csv_map}
+    merged = _merge_token_maps(json_map, csv_map)
 
     # Minimal single-token fallback for local/dev hardening rollout
     single = (get_env_str("AUTH_TOKEN", "") or "").strip()
     if single:
         principal = (get_env_str("AUTH_DEFAULT_PRINCIPAL_ID", "default_principal") or "default_principal").strip()
-        merged.setdefault(single, principal)
+        merged = _merge_token_maps(merged, {single: principal})
     return merged
 
 

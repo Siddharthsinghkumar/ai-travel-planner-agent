@@ -60,8 +60,9 @@ def _clear_provider_cooldowns():
     cloud_llm._EXHAUSTION_EVENT_DEDUP.clear()
 
 @pytest.mark.asyncio
-async def test_generate_prefers_first_provider():
+async def test_generate_prefers_first_provider(monkeypatch):
     # gemini first, openai second
+    monkeypatch.setattr(cloud_llm, "refresh_provider_chain_from_env", lambda **_: None)
     gem = FakeAdapter("gemini", response="gemini-ok")
     oai = FakeAdapter("openai", response="openai-ok")
     cloud_llm.provider_chain = [("gemini", gem, (Exception,)), ("openai", oai, (Exception,))]
@@ -69,7 +70,8 @@ async def test_generate_prefers_first_provider():
     assert "gemini-ok" in res
 
 @pytest.mark.asyncio
-async def test_generate_falls_back_to_openai_on_gemini_error():
+async def test_generate_falls_back_to_openai_on_gemini_error(monkeypatch):
+    monkeypatch.setattr(cloud_llm, "refresh_provider_chain_from_env", lambda **_: None)
     gem = FakeAdapter("gemini", raise_on_call=True)
     oai = FakeAdapter("openai", response="openai-ok")
     cloud_llm.provider_chain = [("gemini", gem, (Exception,)), ("openai", oai, (Exception,))]
@@ -77,7 +79,8 @@ async def test_generate_falls_back_to_openai_on_gemini_error():
     assert "openai-ok" in res
 
 @pytest.mark.asyncio
-async def test_generate_stream_fallback_before_first_token():
+async def test_generate_stream_fallback_before_first_token(monkeypatch):
+    monkeypatch.setattr(cloud_llm, "refresh_provider_chain_from_env", lambda **_: None)
     gem = FakeAdapter("gemini", raise_on_call=True)
     oai = FakeAdapter("openai", response="openai-stream")
     cloud_llm.provider_chain = [("gemini", gem, (Exception,)), ("openai", oai, (Exception,))]

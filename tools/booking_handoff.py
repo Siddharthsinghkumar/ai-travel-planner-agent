@@ -32,6 +32,9 @@ from agents.database import Base, SessionLocal, get_engine
 from core.api_key_manager import key_manager as api_key_manager
 from core.env_config import get_env_bool, get_env_float, get_env_int, get_env_str
 from core.http_client import get_client
+from core.pilot_allowance import PilotAllowanceExceeded
+from core.traveler_allowance import reserve_provider_attempt_async
+from core.traveler_allowance import TravelerAllowanceExceeded
 from core.request_context import get_request_id
 import core.metrics as app_metrics
 
@@ -696,6 +699,37 @@ def _artifact_log_id(artifact_id: str) -> str:
     return artifact_id[:12]
 
 
+def _purge_post_handoff_artifacts_persistent() -> int:
+    """Delete consumed or expired POST artifacts, retaining live ones."""
+    session = SessionLocal()
+    try:
+        now = _utc_now()
+        deleted = session.query(PostHandoffArtifact).filter(
+            or_(
+                PostHandoffArtifact.consumed_at.is_not(None),
+                PostHandoffArtifact.expires_at <= now,
+            )
+        ).delete(synchronize_session=False)
+        session.commit()
+        return int(deleted or 0)
+    except Exception as exc:
+        session.rollback()
+        logger.warning(
+            "booking_post_bridge_artifact_purge_failed",
+            extra={"exception_type": type(exc).__name__},
+        )
+        return 0
+    finally:
+        session.close()
+
+
+def purge_post_handoff_artifacts() -> int:
+    """Opportunistically remove unusable in-memory and persistent artifacts."""
+    with _handoff_cache_lock:
+        _post_handoff_artifacts.expire()
+    return _purge_post_handoff_artifacts_persistent()
+
+
 def _store_post_handoff_artifact_persistent(
     *,
     artifact_id: str,
@@ -851,6 +885,7 @@ def register_post_handoff_artifact(
         return None
     if post_data in (None, "", {}, []):
         return None
+    purge_post_handoff_artifacts()
     # booking_request POST artifacts often use Google travel/clk endpoints.
     # They are not exposed directly to clients; they are consumed through our
     # one-time bridge and then auto-submitted as POST.
@@ -945,6 +980,7 @@ def consume_post_handoff_artifact_with_diagnostics(
             outcome=diagnostics["consume_outcome"],
         )
         logger.info("booking_post_bridge_consume_outcome", extra=diagnostics)
+        purge_post_handoff_artifacts()
         return consumed, diagnostics
 
     artifact, lookup_result = _consume_post_handoff_artifact_persistent_with_result(artifact_id)
@@ -959,6 +995,7 @@ def consume_post_handoff_artifact_with_diagnostics(
         outcome=diagnostics["consume_outcome"],
     )
     logger.info("booking_post_bridge_consume_outcome", extra=diagnostics)
+    purge_post_handoff_artifacts()
     return artifact, diagnostics
 
 
@@ -1777,6 +1814,8 @@ async def _fetch_booking_options_payload(
                     BOOKING_OPTIONS_ROUND_TRIP_TIMEOUT_BONUS if return_date else 0.0
                 )) * carrier_multiplier
                 client = _get_booking_http_client()
+                await reserve_provider_attempt_async("booking_lookup")
+                app_metrics.BOOKING_OPTIONS_OUTBOUND_ATTEMPTS.inc()
                 resp = await client.get(
                     SERPAPI_BOOKING_ENDPOINT,
                     params=params,
@@ -1974,6 +2013,10 @@ async def _fetch_booking_options_payload(
             )
             return data
 
+        except PilotAllowanceExceeded:
+            raise
+        except TravelerAllowanceExceeded:
+            raise
         except BookingOptionsFetchError:
             raise
         except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as e:
@@ -2639,6 +2682,10 @@ async def resolve_booking_token_with_details(
         if compact_error_context:
             unavailable["booking_options_error_context"] = compact_error_context
         return unavailable
+    except PilotAllowanceExceeded:
+        raise
+    except TravelerAllowanceExceeded:
+        raise
     except Exception:
         logger.debug(
             "booking_token_resolution completed",
@@ -3242,6 +3289,10 @@ async def build_booking_handoff_url(
     except TypeError:
         # Backward-compatible tests may monkeypatch old signatures.
         token_result = await resolve_booking_token_with_details(booking_token)
+    except PilotAllowanceExceeded:
+        raise
+    except TravelerAllowanceExceeded:
+        raise
     except Exception:
         token_result = {
             "url": None,

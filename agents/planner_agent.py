@@ -46,6 +46,8 @@ except ImportError:
 
 # Local imports – use wrappers for testability
 from tools.airline_api import search_flights as _search_flights_impl, AirlineAPIError
+from core.pilot_allowance import PilotAllowanceExceeded
+from core.traveler_allowance import TravelerAllowanceExceeded
 from tools.weather_api import check_weather as _check_weather_impl, get_forecast_for_date as _get_forecast_for_date_impl
 from agents.llm_router import generate, AllBackendsFailed
 from agents.preference_memory import preference_store, extract_preferences_from_query
@@ -1568,6 +1570,10 @@ async def _call_with_retries(fn: Callable, attempts: int = FLIGHT_RETRY_ATTEMPTS
     for attempt in range(1, attempts + 1):
         try:
             return await fn()
+        except PilotAllowanceExceeded:
+            raise
+        except TravelerAllowanceExceeded:
+            raise
         except AirlineAPIError as e:
             # Upstream advertised 'unavailable' — try retrying a couple of times
             last_exc = e
@@ -4117,6 +4123,10 @@ async def _plan_trip_internal(
 
     result_iter = iter(gather_results)
     flight_result = next(result_iter)
+    if isinstance(flight_result, PilotAllowanceExceeded):
+        raise flight_result
+    if isinstance(flight_result, TravelerAllowanceExceeded):
+        raise flight_result
 
     # --- Attempt to reuse return flights from the initial API response ---
     return_flight_result = None
@@ -4333,6 +4343,10 @@ async def _plan_trip_internal(
             )
             return_search_outcome = "ok"
             return_search_reason = None
+        except PilotAllowanceExceeded:
+            raise
+        except TravelerAllowanceExceeded:
+            raise
         except Exception as e:
             logger.warning(f"Return flight search failed: {e}")
             return_flight_result = e

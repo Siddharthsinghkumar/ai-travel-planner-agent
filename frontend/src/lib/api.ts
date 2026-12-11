@@ -4,7 +4,6 @@ export const API_BASE =
 const AUTH_STORAGE_KEY = "travelyst_auth_token";
 const AUTH_LEGACY_STORAGE_KEYS = ["AUTH_TOKEN", "auth_token"];
 const AUTH_TOKEN_STORAGE_KEYS = [AUTH_STORAGE_KEY, ...AUTH_LEGACY_STORAGE_KEYS];
-const AUTH_TOKEN_FROM_ENV = String(import.meta.env.VITE_AUTH_TOKEN || "").trim();
 export const BOOKING_AUTH_TOKEN_CHANGED_EVENT = "travelyst:booking-auth-token-changed";
 type RequestAuthMode = "auto" | "omit";
 type RequestOptions = {
@@ -26,7 +25,7 @@ function normalizeAuthToken(raw: string): string {
   return bearerPrefix.test(unquoted) ? unquoted.replace(bearerPrefix, "").trim() : unquoted;
 }
 
-let runtimeAuthToken = normalizeAuthToken(AUTH_TOKEN_FROM_ENV);
+let runtimeAuthToken = "";
 
 export function getConfiguredAuthToken(): string {
   if (typeof window !== "undefined" && window.localStorage) {
@@ -41,8 +40,6 @@ export function getConfiguredAuthToken(): string {
       return fromStorage;
     }
   }
-  if (runtimeAuthToken) return runtimeAuthToken;
-  runtimeAuthToken = normalizeAuthToken(AUTH_TOKEN_FROM_ENV);
   return runtimeAuthToken;
 }
 

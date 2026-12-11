@@ -1,3 +1,16 @@
+# Nested env files and local build artifacts never enter the image context
+**/.env
+**/.env.*
+**/.terraform
+**/*.tfstate
+**/*.tfstate.*
+**/.terraform.lock.hcl
+**/node_modules
+**/dist
+**/build
+**/playwright-report
+**/test-results
+test_venv
 venv
 __pycache__
 *.pyc

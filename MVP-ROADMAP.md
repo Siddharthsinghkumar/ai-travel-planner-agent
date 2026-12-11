@@ -1,5 +1,7 @@
 # MVP-ROADMAP — llm-travel-agent — 3 Milestones to Shipped
 
+**Product direction, 2026-12-10.** Use the milestones below for the engineering history. The first-user roadmap adds the free pilot, repeat-use measures, acquisition experiment and operating break-even calculation. [Current product and release roadmap](ROADMAP-TO-FIRST-USERS.md#from-first-users-to-covering-the-bill)
+
 > Written 2026-07-18. THE consolidated execution roadmap. Supersedes SHIP-PLAN's M0–M3 numbering
 > by folding M0 into Milestone 1 (SHIP-PLAN's gates/DON'T-WANTs still bind). Inputs, all vetted:
 > `research/10-improvement-roadmap.md` (Phase-0 specs), `ENTERPRISE-CHECKLIST.md`,

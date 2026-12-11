@@ -11,21 +11,31 @@ services:
       - postgres_password
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-llm_user} -d ${POSTGRES_DB:-llm_travel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   api:
     build: .
     container_name: llm-travel-api
     depends_on:
-      - postgres
+      postgres:
+        condition: service_healthy
     restart: unless-stopped
     env_file:
-      - .env
+      - ${API_ENV_FILE:-.env}
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL with real credentials}
-      ENFORCE_SECRET_ENV_VALIDATION: "1"
-      OLLAMA_BASE_URL: http://192.168.0.17:11434
+      ENFORCE_SECRET_ENV_VALIDATION: ${ENFORCE_SECRET_ENV_VALIDATION:-1}
     ports:
       - "8000:8000"
+    expose:
+      - "8000"
+      - "8765"
 
   prometheus:
     image: prom/prometheus:latest
@@ -42,8 +52,8 @@ services:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
       - prometheus_data:/prometheus
-    ports:
-      - "9090:9090"
+    expose:
+      - "9090"
 
   grafana:
     image: grafana/grafana:latest
@@ -62,8 +72,8 @@ services:
       - grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    ports:
-      - "3000:3000"
+    expose:
+      - "3000"
 
 volumes:
   postgres_data:

@@ -1,12 +1,12 @@
-# Environment and Secrets Contract (Phase 7D.2)
+# Environment and Secrets Contract
 
-Status: active  
-Scope: backend runtime environment and secret ownership for canonical production topology
+Status: active canonical contract
+Scope: server-side environment and secret ownership for the first-user Compose topology
 
 ## Canonical Configuration Source
 
 - Local development: root `.env` (from `.env.example`).
-- Production: environment injection by deployment platform/service manager (for example `systemd` `EnvironmentFile` or platform secret/env injection).
+- Production: server-side injection through the protected `API_ENV_FILE` and Compose secret files. Do not copy secrets into the repository checkout.
 - Do not commit real secrets to repo files.
 
 Related references:
@@ -20,7 +20,7 @@ Related references:
 
 | Variable | Required | Secret | Purpose | Default if omitted | Startup behavior if omitted |
 |---|---|---|---|---|---|
-| `DATABASE_URL` | Yes (contract) | No | Persistent DB location | Falls back to `sqlite:///./local.db` | Process still starts; fallback path is non-canonical for production persistence |
+| `DATABASE_URL` | Yes (contract) | No | PostgreSQL URL using Compose host `postgres` | No SQLite fallback is canonical | Process may start but deployment is invalid until PostgreSQL URL is set |
 | `ADMIN_TOKEN` | Yes (contract) | Yes | Auth gate for admin/debug endpoints | No default token | Process still starts; admin/debug routes reject access (`403`) |
 | `ALLOWED_ORIGINS` | Yes (contract) | No | CORS allowlist for frontend/proxy origins | localhost dev origins | Process still starts; default dev origins may be wrong for production clients |
 | `SERPAPI_KEY_n` (`SERPAPI_KEY_1`+) | Yes for live flight/booking | Yes | SerpApi flight + booking resolver access | none | Process still starts; live flight/booking requests degrade/fail due to no usable SerpApi key |
@@ -32,6 +32,9 @@ Related references:
 | `GEMINI_KEY_n` | `LLM_MODE` uses cloud + Gemini configured | Yes | Gemini cloud LLM access | none | Process still starts; Gemini provider unusable |
 | `OPENAI_KEY_n` | `LLM_MODE` uses cloud + OpenAI configured | Yes | OpenAI cloud LLM access | none | Process still starts; OpenAI provider unusable |
 | `WEATHER_KEY_n` | Live weather enrichment expected | Yes | OpenWeather access | none | Process still starts; weather path degrades/fails upstream |
+| `AUTH_BEARER_TOKENS` | Pilot invites or protected booking surfaces are enabled | Yes (user tokens) | Scoped `principal_id:token` pairs for the static-bearer principal seam | none | Process still starts; protected booking routes reject unauthenticated requests |
+| `PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT` | Pilot-wide provider spend cap is enabled | No (integer limit) | Maximum outbound SerpAPI search/booking/probe attempts per UTC month | unset (no cap; current local behavior) | Process starts; once a positive cap is reached provider calls are denied with 429. Invalid or negative values fail closed. |
+| `PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT` | Per-traveler pilot cap is enabled | No (integer limit) | Maximum attempts per traveler per UTC month; must not exceed pilot cap | unset (no cap) | Process starts; invalid/negative values fail closed and over-limit calls are denied |
 
 ### Optional baseline variables
 
@@ -67,22 +70,24 @@ These are intentionally omitted from `.env.example` and canonical deployment set
 
 The current runtime is intentionally startup-resilient:
 - Missing provider keys do not hard-stop startup.
-- Missing `DATABASE_URL` does not hard-stop startup (falls back to local sqlite path).
+- Missing `DATABASE_URL` does not necessarily hard-stop startup, but a local SQLite path is invalid for this production contract.
 - Missing `ADMIN_TOKEN` does not hard-stop startup; admin/debug endpoints remain access-denied.
 - External-provider readiness is reflected via health/status endpoints (`/health`, `/health/deep`, `/llm/options`) rather than startup crash.
 
 Important implication:
 - Production operators must treat the required-contract table above as deployment policy, because many misconfigurations degrade at runtime instead of terminating process startup.
+- Both pilot limits must be set explicitly in staging and production, for example `PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT=100` and `PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT=5`.
 
 ## Secrets Contract
 
 1. Secret sources
-- Secrets must come from managed secret injection or protected environment files owned by operations.
+- Secrets must come from server-side managed injection or protected environment files owned by operations. For Compose, set `API_ENV_FILE`, `POSTGRES_PASSWORD_FILE`, `GRAFANA_ADMIN_USER_FILE`, and `GRAFANA_ADMIN_PASSWORD_FILE` to host paths outside version control.
 - Do not store real secrets in committed `.env` files, docs, tests, or screenshots.
 
 2. Secret vs non-secret boundary
-- Secret: `*_KEY_n`, `ADMIN_TOKEN`, provider credentials/tokens.
+- Secret: `*_KEY_n`, `ADMIN_TOKEN`, provider credentials/tokens, pilot invite tokens in `AUTH_BEARER_TOKENS`.
 - Non-secret: mode flags, timeouts, CORS origins, non-sensitive URLs/paths.
+- Pilot tokens are server-side user credentials. The browser must receive them at runtime and send `Authorization: Bearer ...`; never embed them in `VITE_*` build variables.
 
 3. Rotation ownership (role-based)
 - Rotation owner: deployment operator / platform owner.
@@ -96,3 +101,4 @@ Detailed rotation and leak-response procedures:
 - Legacy single-key vars (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) are compatibility-only and not canonical.
 - Legacy control vars (`LLM_PRIORITY`, `LLM_PREWARM`) are non-canonical for current startup path.
 - Docker/validation-only env files (`.env.laptopdocker`, `.env.tmp`) are not canonical production env sources.
+- Frontend `VITE_*` build variables must never contain server secrets.

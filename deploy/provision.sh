@@ -3,6 +3,8 @@ set -euo pipefail
 
 # Canonical single-node provision script (host-agnostic: Ubuntu ARM or x86).
 # See: deploy/README-deploy.md, docs/deployment-topology.md
+# Legacy host helper: the active pilot uses the Docker Compose PostgreSQL
+# topology; sqlite3 below is retained only for older systemd/SQLite hosts.
 #
 # Executes only host-level setup: Docker, ufw, fail2ban, non-root user.
 # NO secrets. NO app deploy. Run once on a fresh Ubuntu VPS.
