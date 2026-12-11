@@ -27,6 +27,12 @@ def test_pr_and_dispatch_triggers_are_present_and_scoped() -> None:
     assert dispatch["inputs"]["run_image_gates"]["type"] == "boolean"
 
 
+def test_workflow_token_permissions_are_read_only_by_default() -> None:
+    data = yaml.safe_load(WORKFLOW.read_text())
+    permissions = data["permissions"]
+    assert permissions == {"contents": "read"}
+
+
 def test_publishing_jobs_are_owner_guarded_and_event_scoped() -> None:
     _, jobs = _workflow()
     auto_merge_if = jobs["auto-merge"]["if"]
