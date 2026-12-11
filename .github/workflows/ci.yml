@@ -3,10 +3,18 @@ name: CI
 on:
   push:
     branches: [ main, dev ]
+  pull_request:
+    branches: [ dev ]
+  workflow_dispatch:
+    inputs:
+      run_image_gates:
+        description: "Build, scan, and SBOM this release/* ref (pushes a staging tag)"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 jobs:
   lint:
@@ -53,7 +61,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.lock -r requirements-dev.txt
       - name: Run fast suite
         env:
           OLLAMA_BASE_URL: http://localhost:11434
@@ -94,7 +102,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.lock -r requirements-dev.txt
       - name: Run slow suite
         env:
           OLLAMA_BASE_URL: http://localhost:11434
@@ -129,7 +137,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.lock -r requirements-dev.txt
       - name: Start app
         run: |
           nohup uvicorn api.app:app --host 0.0.0.0 --port 8000 &
@@ -157,17 +165,17 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.lock -r requirements-dev.txt
       - name: Run RAGAS Eval (Merlin/Local Stack)
         run: pytest -q tests/eval/
 
-  e2e-tests:
+  frontend-levasion:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       TESTING: "1"
-      AUTH_DISABLE: "true"
       LLM_MODE: ollama_only
+      USE_CLOUD_LLM: "0"
       OLLAMA_BASE_URL: http://localhost:11434
       SERPAPI_KEY_1: dummy
       WEATHER_KEY_1: dummy
@@ -185,32 +193,65 @@ jobs:
         run: |
           python -m venv venv
           venv/bin/pip install --upgrade pip
-          venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+          venv/bin/pip install -r requirements.lock -r requirements-dev.txt
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
           cache-dependency-path: './frontend-levasion/package-lock.json'
       - name: Install frontend dependencies
         working-directory: ./frontend-levasion
-        run: npm ci
+        run: npm ci --include=dev --no-audit --no-fund
+      - name: Frontend lint
+        working-directory: ./frontend-levasion
+        run: npm run lint
+      - name: Frontend production build
+        working-directory: ./frontend-levasion
+        run: npm run build
+      - name: Upload production UI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-levasion-dist
+          path: frontend-levasion/dist
+          retention-days: 14
       - name: Install Playwright Browsers
         working-directory: ./frontend-levasion
         run: npx playwright install --with-deps
-      - name: Run E2E Tests
+      - name: Run Playwright journey
         working-directory: ./frontend-levasion
         run: npx playwright test
+      - name: Pilot allowance tests
+        run: venv/bin/python -m pytest -q tests/test_pilot_allowance.py tests/test_traveler_allowance.py tests/test_pilot_handoff_auth.py
+      - name: Pilot allowance route tests
+        run: |
+          venv/bin/python -m pytest -q tests/test_airline_api.py -k "pilot_allowance"
+          venv/bin/python -m pytest -q tests/test_booking_handoff.py -k "pilot_allowance"
+          venv/bin/python -m pytest -q tests/test_api.py -k "pilot_allowance"
 
   auto-merge:
-    needs: [lint, fast-tests, slow-tests, ragas-eval, e2e-tests, zap-baseline, semgrep-async-db, import-check, pip-audit, npm-audit]
+    needs: [lint, fast-tests, slow-tests, ragas-eval, frontend-levasion, zap-baseline, semgrep-async-db, import-check, pip-audit, npm-audit, secret-scan, compose-config, image-scan, image-sbom]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/dev'
+    permissions:
+      contents: write
+    # Missing repository variables are intentionally fail-closed. These must be
+    # enabled by an owner after branch protection and required checks are ready.
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/dev' &&
+      vars.CI_RELEASE_AUTOMATION == 'enabled'
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify main is contained in dev
+        run: |
+          git fetch origin main dev
+          if ! git merge-base --is-ancestor origin/main origin/dev; then
+            echo "origin/main has commits not in origin/dev; refusing auto-merge"
+            exit 1
+          fi
       - name: Merge dev into main
         run: |
           git config user.name "github-actions[bot]"
@@ -255,10 +296,10 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r requirements.lock -r requirements-dev.txt
           pip install pip-audit
       - name: Audit
-        run: pip-audit -r requirements.txt -r requirements-dev.txt
+        run: pip-audit -r requirements.lock -r requirements-dev.txt
 
   npm-audit:
     runs-on: ubuntu-latest
@@ -270,54 +311,189 @@ jobs:
       - name: Install and audit
         run: |
           cd frontend-levasion
-          npm ci
+          npm ci --include=dev
           npm audit --audit-level=critical
 
-  docker-build-and-push:
-    needs: [auto-merge]
+  secret-scan:
+    # This is a blocking scan of commits introduced by this push. It uses
+    # --redact and never prints matched secret values. A historical scan of
+    # older commits (including the previously tracked frontend/.env incident)
+    # is a separate rotation/remediation action, not a path suppression here.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    if: always() && (github.ref == 'refs/heads/main' || needs.auto-merge.result == 'success')
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan introduced commits for secrets
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+          PUSH_REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PUSH_BEFORE}" ] \
+            && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+            scan_range="${PUSH_BEFORE}..${PUSH_SHA}"
+          else
+            # New branch (before == 0000...) or a previous SHA this clone does
+            # not contain: scan exactly the commits that are not already on
+            # another fetched remote branch. Falling back to "scan everything"
+            # would re-flag already-pushed history (the previously tracked
+            # frontend/.env incident) and leave this blocking gate permanently
+            # red for new branches; falling back to "scan nothing" would let
+            # secrets through. Neither fallback is used.
+            exclude=()
+            while IFS= read -r remote_ref; do
+              [ "$remote_ref" = "refs/remotes/origin/${PUSH_REF}" ] && continue
+              exclude+=("^${remote_ref}")
+            done < <(git for-each-ref --format='%(refname)' refs/remotes/origin)
+            if [ "${#exclude[@]}" -eq 0 ]; then
+              oldest="$(git rev-list "${PUSH_SHA}" | tail -n 1)"
+            else
+              oldest="$(git rev-list "${PUSH_SHA}" "${exclude[@]}" | tail -n 1)"
+            fi
+            if [ -n "$oldest" ] && git rev-parse --verify --quiet "${oldest}^" >/dev/null; then
+              scan_range="${oldest}^..${PUSH_SHA}"
+            else
+              # Fail closed: unbounded-but-blocking beats silently scanning nothing.
+              scan_range="${PUSH_SHA}"
+            fi
+          fi
+          echo "gitleaks scan range: ${scan_range}"
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            zricethezav/gitleaks:v8.24.3 \
+            git --log-opts="$scan_range" --redact --no-banner --exit-code 1 /repo
 
+  compose-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: main
+      - name: Check Docker Compose version
+        # deploy/compose.prod.yml uses the `!reset` YAML tag, which needs
+        # Compose >= 2.24.4. Print the version so a regression is obvious.
+        run: docker compose version
+      - name: Validate production Compose configuration
+        run: scripts/ci_validate_compose.sh
 
+  image-build:
+    needs: [lint, fast-tests, slow-tests, semgrep-async-db, import-check, pip-audit, npm-audit, frontend-levasion, secret-scan, compose-config]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # Normal release builds require the owner-enabled dev push path. A manual
+    # dispatch may build only an exact release/* ref when explicitly requested.
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/dev' &&
+       vars.CI_RELEASE_AUTOMATION == 'enabled') ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/heads/release/') &&
+       inputs.run_image_gates == true)
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify DockerHub credentials are present
+        # Without these the image reference silently becomes "/llm-travel-agent"
+        # and every downstream digest reference (scan, SBOM, promote) is garbage.
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for name in DOCKERHUB_USERNAME DOCKERHUB_TOKEN; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured; the staging image cannot be built, scanned, SBOM'd or promoted." >&2
+              exit 1
+            fi
+          done
+      - name: Set image reference
+        id: meta
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: echo "image=${DOCKERHUB_USERNAME}/llm-travel-agent" >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
       - name: Login to DockerHub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build, Load and Push Image (amd64 only)
+      - name: Build and push tested revision
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
           platforms: linux/amd64
           push: true
-          load: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.image }}:staging-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Verify the pushed digest
+        # image-scan, image-sbom and promote all address the image by this exact
+        # digest. If it is missing or malformed, stop here instead of letting a
+        # downstream job fail with an unusable "repo@sha256:" reference.
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          case "$IMAGE" in
+            /*|"") echo "::error::image reference '$IMAGE' is unusable" >&2; exit 1 ;;
+          esac
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "::error::build-push-action produced no sha256 digest (got '$DIGEST')" >&2; exit 1 ;;
+          esac
+          if [ "${#DIGEST}" -ne 71 ]; then
+            echo "::error::digest '$DIGEST' is not a 64-hex sha256 digest" >&2
+            exit 1
+          fi
+          echo "staging image: $IMAGE"
+          echo "immutable digest: $DIGEST"
+      - name: Record tested revision and digest
+        run: |
+          echo "tested_revision=${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "image_digest=${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Run Trivy vulnerability scanner (local image)
-        uses: aquasecurity/trivy-action@v0.35.0
+  image-scan:
+    needs: [image-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/dev' &&
+       vars.CI_RELEASE_AUTOMATION == 'enabled') ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/heads/release/') &&
+       inputs.run_image_gates == true)
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
         with:
-          image-ref: ${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent:latest
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Scan the tested digest
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
           format: table
           output: trivy-image-scan.txt
           exit-code: 1
           ignore-unfixed: true
           severity: CRITICAL,HIGH
           vuln-type: os,library
-
       - name: Upload Trivy scan artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -325,3 +501,93 @@ jobs:
           name: trivy-image-scan
           path: trivy-image-scan.txt
           retention-days: 14
+      - name: Record scanned digest
+        run: echo "scanned_digest=${{ needs.image-build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
+  image-sbom:
+    needs: [image-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/dev' &&
+       vars.CI_RELEASE_AUTOMATION == 'enabled') ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/heads/release/') &&
+       inputs.run_image_gates == true)
+    steps:
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Generate CycloneDX SBOM for tested digest
+        uses: anchore/sbom-action@v0.17.8
+        with:
+          image: ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
+          format: cyclonedx-json
+          output-file: image-sbom.cdx.json
+          upload-artifact: false
+          registry-username: ${{ secrets.DOCKERHUB_USERNAME }}
+          registry-password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Upload image SBOM artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-sbom-cyclonedx
+          path: image-sbom.cdx.json
+          retention-days: 14
+          if-no-files-found: error
+
+  promote:
+    needs: [image-build, image-scan, image-sbom, auto-merge]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Promotion is a separate owner-controlled approval from release automation.
+    # It is impossible from PR and workflow_dispatch events.
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/dev' &&
+      vars.CI_RELEASE_AUTOMATION == 'enabled' &&
+      vars.CI_PRODUCTION_PROMOTION == 'enabled' &&
+      needs.image-build.result == 'success' &&
+      needs.image-scan.result == 'success' &&
+      needs.image-sbom.result == 'success' &&
+      needs.auto-merge.result == 'success'
+    environment: production
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify the promotion source is the scanned digest
+        # `latest` must be retagged from the digest that was built once, scanned
+        # and SBOM'd. Anything else (a tag, an empty value) is refused here.
+        env:
+          IMAGE: ${{ needs.image-build.outputs.image }}
+          DIGEST: ${{ needs.image-build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$IMAGE" || { echo "::error::image-build produced no image reference" >&2; exit 1; }
+          case "$DIGEST" in
+            sha256:*) ;;
+            *) echo "::error::refusing to promote non-digest source '$DIGEST'" >&2; exit 1 ;;
+          esac
+          if [ "${#DIGEST}" -ne 71 ]; then
+            echo "::error::digest '$DIGEST' is not a 64-hex sha256 digest" >&2
+            exit 1
+          fi
+          echo "promotion source: $IMAGE@$DIGEST"
+      - name: Promote scanned digest to latest
+        run: |
+          docker buildx imagetools create \
+            --tag ${{ needs.image-build.outputs.image }}:latest \
+            ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}
+      - name: Record promoted digest
+        run: |
+          echo "tested_revision=${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "promoted_digest=${{ needs.image-build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect ${{ needs.image-build.outputs.image }}@${{ needs.image-build.outputs.digest }}

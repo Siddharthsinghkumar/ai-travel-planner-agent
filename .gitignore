@@ -76,6 +76,7 @@ frontend/agentdb.rvf.lock
 
 # Virtual environment
 venv/
+test_venv/
 
 # Planning docs (Sid-internal; repo is a public portfolio)
 plans/

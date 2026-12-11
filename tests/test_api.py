@@ -140,6 +140,8 @@ async def test_booking_hold_local_only_semantics_are_explicit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ask_sync_contract_includes_non_null_all_flights(monkeypatch):
+    from prometheus_client import REGISTRY
+    before = REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "useful"}) or 0
     async def fake_plan_trip(**_kwargs):
         return planner_agent.PlanResult(
             llm_response="ok",
@@ -199,6 +201,7 @@ async def test_ask_sync_contract_includes_non_null_all_flights(monkeypatch):
     assert isinstance(data.get("all_flights"), list)
     assert len(data["all_flights"]) == 1
     assert data["all_flights"][0]["flight_no"] == "TA100"
+    assert (REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "useful"}) or 0) - before == 1
 
 
 @pytest.mark.asyncio
@@ -1417,6 +1420,8 @@ async def test_ask_rejects_unknown_trip_type_value():
 
 @pytest.mark.asyncio
 async def test_ask_non_stream_warning_fallback_is_not_success(monkeypatch):
+    from prometheus_client import REGISTRY
+    before = REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "empty"}) or 0
     async def fake_plan_trip(**kwargs):
         return {
             "warning": "No live flights found.",
@@ -1447,6 +1452,7 @@ async def test_ask_non_stream_warning_fallback_is_not_success(monkeypatch):
     assert response.json().get("no_flights_reason") == "no_inventory"
     assert response.json().get("result_status") == "success"
     assert response.json().get("flight_counts", {}).get("pre_filter") == 0
+    assert (REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "empty"}) or 0) - before == 1
 
 
 @pytest.mark.asyncio
@@ -1653,6 +1659,8 @@ async def test_ask_non_stream_empty_error_is_not_success(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_ask_non_stream_error_preserves_handoff_contract_fields(monkeypatch):
+    from prometheus_client import REGISTRY
+    before = REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "error"}) or 0
     async def fake_plan_trip(**kwargs):
         return {
             "error": "Could not determine origin or destination airport after AI correction.",
@@ -1689,6 +1697,7 @@ async def test_ask_non_stream_error_preserves_handoff_contract_fields(monkeypatc
     assert isinstance(body.get("top_flights"), list)
     assert body.get("debug_info", {}).get("top_flights") == []
     assert "booking_handoff_quality_context" not in (body.get("debug_info") or {})
+    assert (REGISTRY.get_sample_value("trip_result_outcomes_total", {"outcome": "error"}) or 0) - before == 1
 
 
 @pytest.mark.asyncio
@@ -1745,3 +1754,26 @@ async def test_ask_stream_idle_yields_ping_frame(monkeypatch):
             async for chunk in stream_resp.aiter_text():
                 raw_text += chunk
             assert ": ping\n\n" in raw_text
+
+
+def test_ask_returns_clear_pilot_allowance_error(client, monkeypatch):
+    from core.pilot_allowance import PilotAllowanceExceeded
+
+    async def _raise(*_args, **_kwargs):
+        raise PilotAllowanceExceeded(
+            operation="flight_search",
+            month="2026-12",
+            limit=2,
+            used=2,
+            reset_at="2027-01-01T00:00:00+00:00",
+        )
+
+    monkeypatch.setattr(planner_agent, "plan_trip", _raise)
+
+    response = client.post("/ask", json={"user_query": "Find a flight"})
+
+    assert response.status_code == 429
+    body = response.json()
+    assert body["error"] == "pilot_provider_allowance_exceeded"
+    assert body["allowance"]["limit"] == 2
+    assert response.headers.get("Retry-After")

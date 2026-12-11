@@ -122,6 +122,42 @@ class ProviderKeyState(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class PilotProviderAllowance(Base):
+    """
+    Pilot-wide monthly outbound provider attempt counter.
+
+    One row per UTC month. Reservations are atomic conditional updates, so
+    concurrent workers and restarts share the same persisted allowance.
+    """
+    __tablename__ = "pilot_provider_allowance"
+
+    month = Column(String(7), primary_key=True)
+    attempts_used = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class TravelerProviderAllowance(Base):
+    """Per-invited-principal monthly provider attempt counter."""
+    __tablename__ = "traveler_provider_allowance"
+    principal_id = Column(String(128), primary_key=True)
+    month = Column(String(7), primary_key=True)
+    attempts_used = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class PilotAnalyticsDaily(Base):
+    """
+    Anonymous daily pilot event counts. No query text, bearer token, booking URL
+    or traveler identifier is stored in this table.
+    """
+    __tablename__ = "pilot_analytics_daily"
+
+    event_day = Column(String(10), primary_key=True)
+    event_name = Column(String(32), primary_key=True)
+    count = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
 class ProviderStateOverride(Base):
     """
     Durable manual operator overrides for provider/key/account/project state.

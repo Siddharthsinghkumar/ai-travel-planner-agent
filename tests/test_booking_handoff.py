@@ -1,11 +1,92 @@
 import asyncio
+import contextlib
 from datetime import datetime, timedelta
 
+import httpx
 import pytest
+from prometheus_client import REGISTRY
 
+from core.pilot_allowance import PilotAllowanceExceeded
 import agents.planner_agent as planner_agent
 import tools.booking_handoff as booking_handoff
 from tools.booking_handoff import build_booking_handoff_url
+
+
+class _CountingBookingClient:
+    def __init__(self, statuses):
+        self.statuses = iter(statuses)
+        self.calls = 0
+
+    async def get(self, url, *, params, timeout):
+        self.calls += 1
+        status = next(self.statuses)
+        return httpx.Response(
+            status,
+            json={} if status == 200 else {"error": "temporary failure"},
+            request=httpx.Request("GET", url),
+        )
+
+
+class _FixtureBookingKeys:
+    @contextlib.asynccontextmanager
+    async def reserve_key(self, service, *, wait_timeout):
+        assert service == "serpapi"
+        yield 0, "fake-provider-key"
+
+    async def record_usage(self, service, index):
+        assert (service, index) == ("serpapi", 0)
+
+
+def _booking_attempts() -> float:
+    return float(REGISTRY.get_sample_value("booking_options_outbound_attempts_total") or 0)
+
+
+@pytest.mark.asyncio
+async def test_booking_options_attempts_match_one_outbound_call(monkeypatch):
+    client = _CountingBookingClient([200])
+    monkeypatch.setattr(booking_handoff, "api_key_manager", _FixtureBookingKeys())
+    monkeypatch.setattr(booking_handoff, "_get_booking_http_client", lambda: client)
+
+    before = _booking_attempts()
+    await booking_handoff._fetch_booking_options_payload(booking_token="fixture-one-call")
+
+    assert client.calls == 1
+    assert _booking_attempts() - before == client.calls
+
+
+@pytest.mark.asyncio
+async def test_booking_options_attempts_include_retry(monkeypatch):
+    client = _CountingBookingClient([503, 200])
+    monkeypatch.setattr(booking_handoff, "api_key_manager", _FixtureBookingKeys())
+    monkeypatch.setattr(booking_handoff, "_get_booking_http_client", lambda: client)
+    monkeypatch.setattr(booking_handoff, "BOOKING_OPTIONS_RETRY_BACKOFF", 0)
+
+    before = _booking_attempts()
+    await booking_handoff._fetch_booking_options_payload(booking_token="fixture-retry")
+
+    assert client.calls == 2
+    assert _booking_attempts() - before == client.calls
+
+
+@pytest.mark.asyncio
+async def test_booking_options_cached_payload_uses_no_outbound_call(monkeypatch):
+    client = _CountingBookingClient([])
+    monkeypatch.setattr(booking_handoff, "_get_booking_http_client", lambda: client)
+    token = "fixture-cached"
+    cache_key = booking_handoff._booking_resolution_cache_key(
+        booking_token=token,
+        departure_id=None,
+        arrival_id=None,
+        outbound_date=None,
+        return_date=None,
+    )
+    await booking_handoff._cache_booking_resolution_async(cache_key, {"booking_options": []})
+
+    before = _booking_attempts()
+    await booking_handoff._fetch_booking_options_payload(booking_token=token)
+
+    assert client.calls == 0
+    assert _booking_attempts() - before == 0
 
 
 class _FakeQuery:
@@ -96,6 +177,41 @@ async def test_build_booking_handoff_url_returns_booking_ready_details(monkeypat
         "provider": "serpapi",
         "cache_hit": True,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unsafe_url",
+    [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "http://127.0.0.1:8000/admin",
+        "https://user:pass@airline.example/checkout/abc",
+    ],
+)
+async def test_build_booking_handoff_url_rejects_unsafe_clickable_urls(monkeypatch, unsafe_url):
+    async def fake_resolve_details(_booking_token: str, **_kwargs):
+        return {
+            "url": unsafe_url,
+            "source": "booking_token",
+            "reason": "resolved_booking_token",
+            "booking_exit_quality": "booking_ready",
+            "provider": "serpapi",
+        }
+
+    monkeypatch.setattr(booking_handoff, "resolve_booking_token_with_details", fake_resolve_details)
+
+    details = await build_booking_handoff_url(
+        flight={"booking_token": "tok_unsafe"},
+        origin="DEL",
+        destination="BOM",
+        depart_date="2026-03-20",
+        return_details=True,
+    )
+
+    assert details["status"] == "unavailable"
+    assert details["reason"] in {"resolved_booking_token", "provider_domain_not_allowlisted"}
+    assert details["url"] is None
 
 
 @pytest.mark.asyncio
@@ -443,3 +559,42 @@ async def test_plan_trip_internal_round_trip_uses_round_trip_block_not_legacy_co
         "return_handoff_status",
         "is_outbound_only_handoff",
     }
+
+
+@pytest.mark.asyncio
+async def test_pilot_allowance_blocks_third_booking_lookup(monkeypatch, pilot_allowance_db):
+    client = _CountingBookingClient([200, 200, 200])
+    monkeypatch.setattr(booking_handoff, "api_key_manager", _FixtureBookingKeys())
+    monkeypatch.setattr(booking_handoff, "_get_booking_http_client", lambda: client)
+    booking_handoff._booking_resolution_cache.clear()
+
+    await booking_handoff._fetch_booking_options_payload(booking_token="allowance-one")
+    await booking_handoff._fetch_booking_options_payload(booking_token="allowance-two")
+
+    with pytest.raises(PilotAllowanceExceeded):
+        await booking_handoff._fetch_booking_options_payload(booking_token="allowance-three")
+
+    assert client.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_pilot_allowance_propagates_through_handoff_resolver(monkeypatch):
+    async def _raise(**_kwargs):
+        raise PilotAllowanceExceeded(
+            operation="booking_lookup",
+            month="2026-12",
+            limit=2,
+            used=2,
+            reset_at="2027-01-01T00:00:00+00:00",
+        )
+
+    monkeypatch.setattr(booking_handoff, "_fetch_booking_options_payload", _raise)
+
+    with pytest.raises(PilotAllowanceExceeded):
+        await booking_handoff.build_booking_handoff_url(
+            flight={"booking_token": "allowance-propagation"},
+            origin="DEL",
+            destination="BOM",
+            depart_date="2026-08-01",
+            return_details=True,
+        )

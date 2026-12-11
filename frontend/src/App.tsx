@@ -777,7 +777,7 @@ export default function App() {
   }, [flights, bookingResolveStateByRow, outboundRouteContext]);
   const bookingActionDisabledHint = hasBookingAuth
     ? null
-    : "Hold/Track actions require API auth. Set the same backend bearer token used by curl (or configure VITE_AUTH_TOKEN).";
+    : "Hold/Track actions require API auth. Save the backend bearer token in the app to enable them.";
   const bookingCapabilityBlockedReason = bookingHandoffCapabilities?.blocked_reason || null;
   const showBookingTokenSetupActions = Boolean(
     !canResolveHandoffNow &&

@@ -3,6 +3,7 @@
 import re
 import logging
 from prometheus_client import Counter, Histogram, Gauge
+from pydantic import BaseModel
 # --- dynamic increment helper (compatible with callers expecting `increment(name, tags={})`) ---
 from typing import Dict, Tuple
 from prometheus_client import Counter as PromCounter
@@ -70,6 +71,48 @@ AIRLINE_ATTEMPTS = Histogram(
     "airline_attempts_per_request",
     "Number of attempts used per airline API request"
 )
+
+BOOKING_OPTIONS_OUTBOUND_ATTEMPTS = Counter(
+    "booking_options_outbound_attempts_total",
+    "Outbound booking-options requests sent to the provider"
+)
+
+AIRLINE_HEALTH_OUTBOUND_ATTEMPTS = Counter(
+    "airline_health_outbound_attempts_total",
+    "Outbound flight-search health probes sent to the provider"
+)
+
+PILOT_ALLOWANCE_EVENTS = Counter(
+    "pilot_allowance_events_total",
+    "Pilot provider allowance reservations by operation and outcome",
+    ["operation", "outcome"],
+)
+
+TRIP_RESULT_OUTCOMES = Counter(
+    "trip_result_outcomes_total",
+    "Completed trip responses by flight-result outcome",
+    ["outcome"]
+)
+
+
+def record_trip_result(payload: object) -> None:
+    if isinstance(payload, BaseModel):
+        payload = payload.model_dump()
+    if not isinstance(payload, dict):
+        outcome = "error"
+    elif payload.get("failure_reason") == "no_flights" or payload.get("no_flights_reason"):
+        outcome = "empty"
+    elif payload.get("error") or payload.get("result_status") == "error":
+        outcome = "error"
+    else:
+        debug = payload.get("debug_info")
+        debug = debug if isinstance(debug, dict) else {}
+        has_flights = any(
+            payload.get(name) or debug.get(name)
+            for name in ("best_flight", "top_flights", "all_flights")
+        )
+        outcome = "useful" if has_flights else "empty"
+    TRIP_RESULT_OUTCOMES.labels(outcome=outcome).inc()
 
 # Weather API metrics
 WEATHER_RETRIES = Counter(

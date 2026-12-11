@@ -5,8 +5,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import httpx
-from prometheus_client import generate_latest
+from prometheus_client import REGISTRY, generate_latest
 
+from core.pilot_allowance import PilotAllowanceExceeded
 import tools.airline_api as airline_api
 from tools.airline_api import (
     AirlineAPIError,
@@ -193,10 +194,12 @@ async def test_search_flights_honors_total_attempt_budget_under_degraded_network
     monkeypatch.setattr(airline_api, "SERPAPI_TOTAL_ATTEMPT_BUDGET", 2)
     monkeypatch.setattr(airline_api, "SERPAPI_RETRY_BASE_DELAY", 0.0)
 
+    attempts_before = _attempts_sum()
     with pytest.raises(AirlineAPIError, match="retry budget exhausted"):
         await search_flights("DEL", "BOM", "2026-03-20", use_cache=False)
 
     assert client.calls == 2
+    assert _attempts_sum() - attempts_before == client.calls == 2
 
 
 @pytest.mark.asyncio
@@ -470,9 +473,12 @@ async def test_health_check_returns_degraded_on_upstream_5xx(monkeypatch):
     monkeypatch.setattr(airline_api, "get_client", lambda: client)
     monkeypatch.setattr(airline_api, "_rate_limit", AsyncMock())
 
+    before = float(REGISTRY.get_sample_value("airline_health_outbound_attempts_total") or 0)
     status = await airline_api.health_check()
 
     assert status == "degraded"
+    assert client.calls == 1
+    assert float(REGISTRY.get_sample_value("airline_health_outbound_attempts_total") or 0) - before == 1
 
 
 @pytest.mark.asyncio
@@ -839,3 +845,194 @@ async def test_search_flights_does_not_promote_generic_nested_url_as_provider_ar
     assert len(flights) == 1
     assert flights[0].provider_link is None
     assert flights[0].booking_url is None
+
+
+class _CountingClient:
+    """Counts outbound attempts without touching the network."""
+
+    def __init__(self, outcomes):
+        self._outcomes = list(outcomes)
+        self.calls = 0
+        self.search_calls = 0
+
+    async def get(self, url, **_kwargs):
+        self.calls += 1
+        if "serpapi.com/search" in str(url):
+            self.search_calls += 1
+        outcome = self._outcomes[min(self.calls - 1, len(self._outcomes) - 1)]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+def _http_status_error(status_code: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://serpapi.com/search")
+    response = httpx.Response(status_code, request=request)
+    return httpx.HTTPStatusError(f"HTTP {status_code}", request=request, response=response)
+
+
+def _ok_flight_response() -> _DummyResponse:
+    return _DummyResponse(
+        status_code=200,
+        json_data={
+            "best_flights": [
+                {
+                    "price": "6200",
+                    "total_duration": 120,
+                    "flights": [
+                        {
+                            "airline": "CountingAir",
+                            "flight_number": "CT100",
+                            "departure_airport": {"time": "2026-06-01 06:00", "id": "DEL"},
+                            "arrival_airport": {"time": "2026-06-01 08:00", "id": "BOM"},
+                            "duration": 120,
+                        }
+                    ],
+                }
+            ],
+            "other_flights": [],
+        },
+    )
+
+
+def _install_counting_fake(monkeypatch, client) -> _DummyKeyManager:
+    dummy_km = _DummyKeyManager()
+
+    async def _fake_get_circuit_breaker(_name: str):
+        return _DummyCircuitBreaker()
+
+    monkeypatch.setattr(airline_api, "TESTING", False)
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(airline_api, "api_key_manager", dummy_km)
+    monkeypatch.setattr(airline_api, "get_client", lambda: client)
+    monkeypatch.setattr(airline_api, "get_circuit_breaker", _fake_get_circuit_breaker)
+    monkeypatch.setattr(airline_api, "_rate_limit", AsyncMock())
+    monkeypatch.setattr(airline_api.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(airline_api, "SERPAPI_MAX_RETRIES", 5)
+    monkeypatch.setattr(airline_api, "SERPAPI_TOTAL_ATTEMPT_BUDGET", 2)
+    monkeypatch.setattr(airline_api, "SERPAPI_RETRY_BASE_DELAY", 0.0)
+    airline_api._flight_cache.clear()
+    return dummy_km
+
+
+def _attempts_sum() -> float:
+    return float(REGISTRY.get_sample_value("airline_attempts_per_request_sum") or 0.0)
+
+
+def _retry_count(reason: str) -> float:
+    return float(REGISTRY.get_sample_value("airline_retries_total", {"reason": reason}) or 0.0)
+
+
+@pytest.mark.asyncio
+async def test_airline_attempt_metric_counts_one_ordinary_lookup(monkeypatch):
+    client = _CountingClient([_ok_flight_response()])
+    _install_counting_fake(monkeypatch, client)
+
+    before = _attempts_sum()
+    flights, _ = await search_flights("DEL", "BOM", "2026-06-01", use_cache=False)
+    delta = _attempts_sum() - before
+
+    assert flights
+    assert client.search_calls == 1
+    assert delta == client.search_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_airline_attempt_metric_counts_one_retry(monkeypatch):
+    client = _CountingClient([_http_status_error(503), _ok_flight_response()])
+    _install_counting_fake(monkeypatch, client)
+
+    before = _attempts_sum()
+    retries_before = _retry_count("http_5xx")
+    flights, _ = await search_flights("DEL", "BOM", "2026-06-02", use_cache=False)
+    delta = _attempts_sum() - before
+
+    assert flights
+    assert client.search_calls == 2
+    assert delta == client.search_calls == 2
+    assert _retry_count("http_5xx") - retries_before == 1
+
+
+@pytest.mark.asyncio
+async def test_airline_attempt_metric_counts_zero_new_attempts_on_cache_hit(monkeypatch):
+    client = _CountingClient([_ok_flight_response()])
+    _install_counting_fake(monkeypatch, client)
+
+    first_before = _attempts_sum()
+    await search_flights("DEL", "BOM", "2026-06-03", use_cache=True)
+    first_after = _attempts_sum()
+    calls_after_first = client.search_calls
+
+    second_before = first_after
+    await search_flights("DEL", "BOM", "2026-06-03", use_cache=True)
+    second_delta = _attempts_sum() - second_before
+
+    assert first_after - first_before == calls_after_first == 1
+    assert client.search_calls == calls_after_first
+    assert second_delta == 0
+
+
+class _AlwaysKeyManager:
+    @contextlib.asynccontextmanager
+    async def reserve_key(self, _service, wait_timeout=None):
+        yield 0, "serpapi-key-1"
+
+    async def mark_exhausted(self, *_args, **_kwargs):
+        return None
+
+    async def record_usage(self, *_args, **_kwargs):
+        return None
+
+
+class _HealthClient:
+    def __init__(self):
+        self.calls = 0
+
+    async def get(self, *_args, **_kwargs):
+        self.calls += 1
+        return _DummyResponse(status_code=200, json_data={})
+
+
+@pytest.mark.asyncio
+async def test_pilot_allowance_blocks_third_search_attempt(monkeypatch, pilot_allowance_db):
+    client = _CountingClient([_ok_flight_response()])
+    _install_counting_fake(monkeypatch, client)
+    monkeypatch.setattr(airline_api, "api_key_manager", _AlwaysKeyManager())
+
+    await search_flights("DEL", "BOM", "2026-08-01", use_cache=False)
+    await search_flights("DEL", "BOM", "2026-08-02", use_cache=False)
+
+    with pytest.raises(PilotAllowanceExceeded):
+        await search_flights("DEL", "BOM", "2026-08-03", use_cache=False)
+
+    assert client.search_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_pilot_allowance_counts_each_retry(monkeypatch, pilot_allowance_db):
+    client = _CountingClient([_http_status_error(503), _ok_flight_response()])
+    _install_counting_fake(monkeypatch, client)
+    monkeypatch.setattr(airline_api, "api_key_manager", _AlwaysKeyManager())
+
+    await search_flights("DEL", "BOM", "2026-08-04", use_cache=False)
+
+    with pytest.raises(PilotAllowanceExceeded):
+        await search_flights("DEL", "BOM", "2026-08-05", use_cache=False)
+
+    assert client.search_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_pilot_allowance_blocks_health_probe_without_http(monkeypatch, pilot_allowance_db):
+    client = _HealthClient()
+
+    monkeypatch.setattr(airline_api, "TESTING", False)
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.setattr(airline_api, "api_key_manager", _AlwaysKeyManager())
+    monkeypatch.setattr(airline_api, "get_client", lambda: client)
+    monkeypatch.setattr(airline_api, "_rate_limit", AsyncMock())
+
+    assert await airline_api.health_check() == "ok"
+    assert await airline_api.health_check() == "ok"
+    assert await airline_api.health_check() == "degraded"
+    assert client.calls == 2
