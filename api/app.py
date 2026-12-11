@@ -28,7 +28,7 @@ import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Literal
 
 from fastapi import FastAPI, Request, Response, HTTPException, Query, Header, Depends
 from fastapi.responses import JSONResponse, StreamingResponse, HTMLResponse
@@ -44,8 +44,10 @@ import agents.planner_agent as planner_agent
 
 # Import exceptions through service layer to avoid direct tool imports at API layer
 from api.services_exceptions import AirlineAPIError, WeatherAPIError
+from core.pilot_allowance import PilotAllowanceExceeded
+from core.traveler_allowance import TravelerAllowanceExceeded
 from core.http_client import close_client
-from core.request_context import set_request_id, get_request_id
+from core.request_context import set_request_id, get_request_id, set_principal_id, reset_principal_id
 from core.structured_logging import setup_structlog
 from core.health import full_health_check
 from core.async_llm_client import init_llm_client, close_llm_client
@@ -53,6 +55,7 @@ import core.metrics as app_metrics
 from core.auth import AuthenticatedPrincipal, get_current_principal, get_optional_principal
 from core.signal_handler import setup_signal_handlers
 from core.env_config import get_env_bool, get_env_float, get_env_int, get_env_str, is_env_set
+from core import pilot_analytics
 from core.ollama_context import RUNTIME_NUM_CTX_DEFAULT, resolve_runtime_num_ctx
 from core.llm_mode import (
     llm_routing_context,
@@ -288,6 +291,35 @@ def _ask_public_error_response(
     if failure_domain:
         payload["failure_domain"] = failure_domain
     return JSONResponse(status_code=status_code, content=payload)
+
+
+def _pilot_allowance_response(exc: PilotAllowanceExceeded) -> JSONResponse:
+    allowance = exc.public_payload()
+    payload: Dict[str, Any] = {
+        "detail": str(exc),
+        "error": allowance["error"],
+        "public_error": _public_error_schema(code=allowance["error"], message=str(exc)),
+        "result_status": "error",
+        "failure_reason": "pilot_provider_allowance_exceeded",
+        "failure_domain": "pilot_allowance",
+        "allowance": allowance,
+    }
+    response = JSONResponse(status_code=429, content=payload)
+    response.headers["Retry-After"] = str(exc.retry_after_seconds())
+    return response
+
+
+def _traveler_allowance_response(exc: TravelerAllowanceExceeded) -> JSONResponse:
+    allowance = exc.public_payload()
+    payload = {
+        "detail": str(exc), "error": allowance["error"],
+        "public_error": _public_error_schema(code=allowance["error"], message=str(exc)),
+        "result_status": "error", "failure_reason": allowance["error"],
+        "failure_domain": "traveler_allowance", "allowance": allowance,
+    }
+    response = JSONResponse(status_code=429, content=payload)
+    response.headers["Retry-After"] = str(exc.retry_after_seconds())
+    return response
 
 
 def _resolve_json_request_body_max_bytes() -> int:
@@ -2151,6 +2183,7 @@ async def ask(
                 saw_done_json = False
                 done_json_count = 0
                 completion_enforced_by = "planner"
+                set_principal_id(principal.principal_id if principal else None)
                 try:
                     with llm_routing_context(llm_mode=llm_mode, cloud_provider=cloud_provider):
                         agen_or_result = await planner_agent.plan_trip(
@@ -2189,6 +2222,12 @@ async def ask(
 
                                 if "[DONE_JSON]" in chunk_text:
                                     saw_done_json = True
+                                    try:
+                                        app_metrics.record_trip_result(
+                                            json.loads(chunk_text.split("[DONE_JSON]", 1)[1])
+                                        )
+                                    except (TypeError, ValueError):
+                                        app_metrics.record_trip_result(None)
                                 if _is_preformatted_sse_frame(chunk):
                                     yield chunk_text
                                 else:
@@ -2210,6 +2249,7 @@ async def ask(
                                     "result_status": "error",
                                     "stream_completion_enforcement": completion_enforced_by,
                                 }
+                                app_metrics.record_trip_result(err_payload)
                                 yield _to_sse_data_frame("[ERROR] Streaming response ended without completion payload.")
                                 yield _to_sse_data_frame("[DONE_JSON]" + json.dumps(err_payload, ensure_ascii=False))
                             # Final done event
@@ -2223,6 +2263,7 @@ async def ask(
                         else:
                             # Fallback: if planner returned a dict (non-streaming), still honor stream completion contract.
                             done_payload = "[DONE_JSON]" + json.dumps(agen_or_result, ensure_ascii=False)
+                            app_metrics.record_trip_result(agen_or_result)
                             saw_done_json = True
                             done_json_count = 1
                             completion_enforced_by = "api_wrapper_non_generator_payload"
@@ -2236,6 +2277,30 @@ async def ask(
                             yield "event: done\ndata: \n\n"
                 except asyncio.CancelledError:
                     raise
+                except PilotAllowanceExceeded as exc:
+                    err_payload = {
+                        "error": str(exc),
+                        "error_code": "pilot_provider_allowance_exceeded",
+                        "failure_reason": "pilot_provider_allowance_exceeded",
+                        "failure_domain": "pilot_allowance",
+                        "result_status": "error",
+                        "allowance": exc.public_payload(),
+                    }
+                    app_metrics.record_trip_result(err_payload)
+                    yield _to_sse_data_frame(f"[ERROR] {exc}")
+                    yield _to_sse_data_frame("[DONE_JSON]" + json.dumps(err_payload, ensure_ascii=False))
+                    yield "event: done\ndata: \n\n"
+                except TravelerAllowanceExceeded as exc:
+                    err_payload = {
+                        "error": str(exc), "error_code": "traveler_provider_allowance_exceeded",
+                        "failure_reason": "traveler_provider_allowance_exceeded",
+                        "failure_domain": "traveler_allowance", "result_status": "error",
+                        "allowance": exc.public_payload(),
+                    }
+                    app_metrics.record_trip_result(err_payload)
+                    yield _to_sse_data_frame(f"[ERROR] {exc}")
+                    yield _to_sse_data_frame("[DONE_JSON]" + json.dumps(err_payload, ensure_ascii=False))
+                    yield "event: done\ndata: \n\n"
                 except Exception:
                     logger.exception("stream_wrapper_unexpected_error")
                     if not saw_done_json:
@@ -2248,10 +2313,14 @@ async def ask(
                             "result_status": "error",
                             "stream_completion_enforcement": completion_enforced_by,
                         }
+                        app_metrics.record_trip_result(err_payload)
                         yield _to_sse_data_frame("[ERROR] Streaming pipeline interrupted before completion.")
                         yield _to_sse_data_frame("[DONE_JSON]" + json.dumps(err_payload, ensure_ascii=False))
                     yield "event: done\ndata: \n\n"
                 finally:
+                    # Starlette may iterate this generator in a child context;
+                    # reset tokens cannot cross that boundary.
+                    set_principal_id(None)
                     if ask_slot_acquired:
                         await _release_ask_inflight_key(ask_request_fingerprint)
 
@@ -2270,18 +2339,22 @@ async def ask(
             return response
 
         # Non‑streaming branch: apply global timeout
+        principal_token = set_principal_id(principal.principal_id if principal else None)
         with llm_routing_context(llm_mode=llm_mode, cloud_provider=cloud_provider):
-            result = await asyncio.wait_for(
-                planner_agent.plan_trip(
-                    origin=origin,
-                    destination=destination,
-                    date=effective_date,
-                    user_query=planner_user_query,
-                    trip_type=req.trip_type,
-                    owner_principal_id=principal.principal_id if principal else None,
-                ),
-                timeout=GLOBAL_TIMEOUT
-            )
+            try:
+                result = await asyncio.wait_for(
+                    planner_agent.plan_trip(
+                        origin=origin,
+                        destination=destination,
+                        date=effective_date,
+                        user_query=planner_user_query,
+                        trip_type=req.trip_type,
+                        owner_principal_id=principal.principal_id if principal else None,
+                    ),
+                    timeout=GLOBAL_TIMEOUT
+                )
+            finally:
+                reset_principal_id(principal_token)
 
         response_status_code = 200
         response_payload: Any = result
@@ -2340,6 +2413,7 @@ async def ask(
                     response_payload.update(contract_payload)
 
         encoded_payload = jsonable_encoder(response_payload)
+        app_metrics.record_trip_result(result)
         non_stream_completion_snapshot = {
             "status_code": response_status_code,
             "payload": encoded_payload,
@@ -2365,6 +2439,10 @@ async def ask(
     except HTTPException:
         # Re-raise HTTPExceptions that we intentionally throw
         raise
+    except PilotAllowanceExceeded as exc:
+        return _pilot_allowance_response(exc)
+    except TravelerAllowanceExceeded as exc:
+        return _traveler_allowance_response(exc)
     except AirlineAPIError as e:
         # Upstream tool failed: 502 Bad Gateway is appropriate
         logger.exception("Airline API failure")
@@ -2939,6 +3017,36 @@ async def debug_provider_state_reconcile_serpapi(
     except Exception:
         logger.exception("debug_provider_state_reconcile_serpapi_failed")
         raise HTTPException(status_code=500, detail="serpapi reconcile failed")
+
+
+class PilotAnalyticsEventRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    event: Literal["visit", "search_submitted", "useful_result", "provider_open"]
+
+
+@app.post("/analytics/event", status_code=204)
+async def pilot_analytics_event(req: PilotAnalyticsEventRequest, request: Request):
+    """Record one anonymous pilot event. Only fixed event names are accepted."""
+    response = Response(status_code=204)
+    try:
+        if req.event == "visit":
+            _, today = pilot_analytics.record_visit(
+                request.cookies.get(pilot_analytics.VISIT_COOKIE)
+            )
+            response.set_cookie(
+                pilot_analytics.VISIT_COOKIE,
+                today,
+                max_age=60 * 60 * 24 * 400,
+                httponly=True,
+                samesite="lax",
+                secure=get_env_bool("PILOT_ANALYTICS_COOKIE_SECURE", False),
+                path="/",
+            )
+        else:
+            pilot_analytics.record_event(req.event)
+    except Exception:
+        logger.warning("pilot_analytics_event_failed", extra={"event": req.event})
+    return response
 
 
 @app.get("/health/live")

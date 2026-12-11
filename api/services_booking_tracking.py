@@ -15,6 +15,9 @@ from fastapi import HTTPException
 
 from core.auth import AuthenticatedPrincipal
 from core.env_config import get_env_int
+from core.pilot_allowance import PilotAllowanceExceeded
+from core.traveler_allowance import TravelerAllowanceExceeded
+from core.request_context import set_principal_id, reset_principal_id
 
 _BOOKING_RESOLVE_INFLIGHT_LOCK = asyncio.Lock()
 _BOOKING_RESOLVE_INFLIGHT: Dict[str, asyncio.Task] = {}
@@ -39,16 +42,19 @@ def _booking_resolve_request_key(req: Any) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
-async def _resolve_handoff_detail_coalesced(req: Any) -> Any:
+async def _resolve_handoff_detail_coalesced(req: Any, principal_id: Optional[str] = None) -> Any:
     from tools.booking_handoff import build_booking_handoff_url
 
-    key = _booking_resolve_request_key(req)
+    # Coalescing must not share a reservation context across invited principals.
+    key = f"{str(principal_id or 'guest').strip()}::{_booking_resolve_request_key(req)}"
     existing: Optional[asyncio.Task] = None
     async with _BOOKING_RESOLVE_INFLIGHT_LOCK:
         existing = _BOOKING_RESOLVE_INFLIGHT.get(key)
         if existing is None:
-            task = asyncio.create_task(
-                build_booking_handoff_url(
+            principal_token = set_principal_id(principal_id)
+            try:
+                task = asyncio.create_task(
+                    build_booking_handoff_url(
                     flight=req.flight,
                     origin=req.origin,
                     destination=req.destination,
@@ -56,8 +62,10 @@ async def _resolve_handoff_detail_coalesced(req: Any) -> Any:
                     return_date=req.return_date,
                     passengers=req.passengers,
                     return_details=True,
+                    )
                 )
-            )
+            finally:
+                reset_principal_id(principal_token)
             _BOOKING_RESOLVE_INFLIGHT[key] = task
             existing = task
     try:
@@ -143,7 +151,21 @@ async def booking_resolve_handoff(
     logger,
 ) -> Dict[str, Any]:
     try:
-        handoff_detail_raw = await _resolve_handoff_detail_coalesced(req)
+        try:
+            handoff_detail_raw = await _resolve_handoff_detail_coalesced(req, principal.principal_id if principal else None)
+        except TypeError as exc:
+            # Preserve older test doubles/callers that implement the one-arg seam.
+            if "positional argument" not in str(exc) and "given" not in str(exc):
+                raise
+            handoff_detail_raw = await _resolve_handoff_detail_coalesced(req)
+    except PilotAllowanceExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=exc.public_payload(),
+            headers={"Retry-After": str(exc.retry_after_seconds())},
+        )
+    except TravelerAllowanceExceeded as exc:
+        raise HTTPException(status_code=429, detail=exc.public_payload(), headers={"Retry-After": str(exc.retry_after_seconds())})
     except Exception as exc:
         logger.warning(
             "booking_handoff_resolve_failed",
@@ -281,7 +303,7 @@ async def booking_resolve_handoff(
     # for this flight identity, surface it so the frontend stays synced.
     effective_handoff_url = handoff_url if booking_ready else None
     if not effective_handoff_url and principal is not None:
-        from tools.booking_handoff import get_persisted_handoff_url_for_flight
+        from tools.booking_handoff import get_persisted_handoff_url_for_flight, _is_allowlisted_provider_handoff_url
 
         flight = req.flight if isinstance(req.flight, dict) else {}
         with contextlib.suppress(Exception):
@@ -294,7 +316,7 @@ async def booking_resolve_handoff(
                 arrival_time=str(flight.get("arrival_time") or "").strip(),
                 date=str(flight.get("date") or req.depart_date or "").strip(),
             )
-            if persisted_url:
+            if persisted_url and _is_allowlisted_provider_handoff_url(persisted_url):
                 effective_handoff_url = persisted_url
                 booking_ready = True
                 message = "Provider handoff resolved from persisted held record."

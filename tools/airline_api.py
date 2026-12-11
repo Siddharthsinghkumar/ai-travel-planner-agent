@@ -26,6 +26,9 @@ from cachetools import TTLCache  # bounded cache with TTL
 from core.http_client import get_client
 from core.circuit_breaker import get_circuit_breaker
 from core.metrics import TOOL_REQUESTS, TOOL_LATENCY, AIRLINE_RETRIES, AIRLINE_ATTEMPTS
+from core.pilot_allowance import PilotAllowanceExceeded
+from core.traveler_allowance import reserve_provider_attempt_async
+from core.traveler_allowance import TravelerAllowanceExceeded
 import core.metrics as app_metrics
 from core.config import TESTING
 from core.api_key_manager import key_manager as api_key_manager
@@ -666,6 +669,7 @@ async def search_flights(
 
     # Start latency measurement
     start = time.monotonic()
+    attempt_stats = {"total": 0}
 
     try:
         # Get the circuit breaker for this service
@@ -789,7 +793,9 @@ async def search_flights(
                                     "client_mode": "shared_get_client",
                                 })
 
+                                await reserve_provider_attempt_async("flight_search")
                                 total_attempts += 1
+                                attempt_stats["total"] = total_attempts
                                 response = await client.get(
                                     url,
                                     params=params,
@@ -1444,6 +1450,10 @@ async def search_flights(
                                     # Client error (4xx except 400/401/402/429) – fatal
                                     raise AirlineAPIError(f"HTTP {status} for {departure}->{arrival} on {date}") from e
 
+                            except PilotAllowanceExceeded:
+                                raise
+                            except TravelerAllowanceExceeded:
+                                raise
                             except Exception as e:
                                 # Unexpected error – log and re-raise
                                 logger.error("Unexpected error in airline API", extra={"error": _safe_exception_text(e)})
@@ -1453,6 +1463,10 @@ async def search_flights(
                         key_attempts += 1
                         continue  # while loop will try next key
 
+                except PilotAllowanceExceeded:
+                    raise
+                except TravelerAllowanceExceeded:
+                    raise
                 except RuntimeError as e:
                     error_text = str(e).lower()
                     is_exhausted = (
@@ -1486,9 +1500,7 @@ async def search_flights(
             "attempts": attempts_used,
         })
 
-        # Record the number of attempts taken for this successful request
-        AIRLINE_ATTEMPTS.observe(attempts_used)
-
+        # Attempt count is recorded once in the outer finally, for success or failure.
         # Increment success counter
         TOOL_REQUESTS.labels(tool="airline", status="success").inc()
 
@@ -1504,6 +1516,9 @@ async def search_flights(
         TOOL_REQUESTS.labels(tool="airline", status="error").inc()
         raise
     finally:
+        # Record outbound search attempts once per request, including retries and failures.
+        if attempt_stats["total"] > 0:
+            AIRLINE_ATTEMPTS.observe(attempt_stats["total"])
         # Record latency regardless of success/failure
         TOOL_LATENCY.labels(tool="airline").observe(time.monotonic() - start)
 
@@ -1602,6 +1617,8 @@ async def health_check() -> str:
                 # No deep_search — health check only needs to verify connectivity, not full results
                 "api_key": key,
             }
+            await reserve_provider_attempt_async("health_probe")
+            app_metrics.AIRLINE_HEALTH_OUTBOUND_ATTEMPTS.inc()
             response = await client.get(
                 "https://serpapi.com/search",
                 params=params,
@@ -1710,6 +1727,14 @@ async def health_check() -> str:
 
             logger.debug("Health check passed")
             return "ok"
+    except PilotAllowanceExceeded as e:
+        logger.warning(
+            "Health check paused by pilot allowance",
+            extra={"month": e.month, "limit": e.limit, "attempts_used": e.used},
+        )
+        return "degraded"
+    except TravelerAllowanceExceeded:
+        raise
     except RuntimeError:
         logger.warning("Health check unavailable: No SerpAPI keys available")
         return "unavailable"

@@ -32,6 +32,9 @@ from agents.database import Base, SessionLocal, get_engine
 from core.api_key_manager import key_manager as api_key_manager
 from core.env_config import get_env_bool, get_env_float, get_env_int, get_env_str
 from core.http_client import get_client
+from core.pilot_allowance import PilotAllowanceExceeded
+from core.traveler_allowance import reserve_provider_attempt_async
+from core.traveler_allowance import TravelerAllowanceExceeded
 from core.request_context import get_request_id
 import core.metrics as app_metrics
 
@@ -1777,6 +1780,8 @@ async def _fetch_booking_options_payload(
                     BOOKING_OPTIONS_ROUND_TRIP_TIMEOUT_BONUS if return_date else 0.0
                 )) * carrier_multiplier
                 client = _get_booking_http_client()
+                await reserve_provider_attempt_async("booking_lookup")
+                app_metrics.BOOKING_OPTIONS_OUTBOUND_ATTEMPTS.inc()
                 resp = await client.get(
                     SERPAPI_BOOKING_ENDPOINT,
                     params=params,
@@ -1974,6 +1979,10 @@ async def _fetch_booking_options_payload(
             )
             return data
 
+        except PilotAllowanceExceeded:
+            raise
+        except TravelerAllowanceExceeded:
+            raise
         except BookingOptionsFetchError:
             raise
         except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as e:
@@ -2639,6 +2648,10 @@ async def resolve_booking_token_with_details(
         if compact_error_context:
             unavailable["booking_options_error_context"] = compact_error_context
         return unavailable
+    except PilotAllowanceExceeded:
+        raise
+    except TravelerAllowanceExceeded:
+        raise
     except Exception:
         logger.debug(
             "booking_token_resolution completed",
@@ -3242,6 +3255,10 @@ async def build_booking_handoff_url(
     except TypeError:
         # Backward-compatible tests may monkeypatch old signatures.
         token_result = await resolve_booking_token_with_details(booking_token)
+    except PilotAllowanceExceeded:
+        raise
+    except TravelerAllowanceExceeded:
+        raise
     except Exception:
         token_result = {
             "url": None,
