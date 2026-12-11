@@ -50,7 +50,7 @@ GATE_JOBS = (
 # it still gates auto-merge (documented here, not a release gate of its own).
 ADVISORY_JOBS = ("zap-baseline",)
 
-IMAGE_REF = "${{ needs.image-build.outputs.image }}"
+IMAGE_REF = "${{ env.IMAGE_REPOSITORY }}"
 DIGEST_REF = "${{ needs.image-build.outputs.digest }}"
 DIGEST_ADDRESSED_REF = f"{IMAGE_REF}@{DIGEST_REF}"
 DEV_ONLY = "github.ref == 'refs/heads/dev'"
@@ -157,8 +157,16 @@ def test_secret_scan_uses_an_explicit_commit_range(jobs: dict) -> None:
     step_env = _step_named(jobs["secret-scan"], "scan").get("env") or {}
     assert step_env["PUSH_BEFORE"] == "${{ github.event.before }}"
     assert step_env["PUSH_SHA"] == "${{ github.sha }}"
+    assert step_env["EVENT_NAME"] == "${{ github.event_name }}"
     assert "PUSH_BEFORE" in scripts and "PUSH_SHA" in scripts
     assert "${PUSH_BEFORE}..${PUSH_SHA}" in scripts, "incremental pushes must scan before..after"
+    assert '"${EVENT_NAME}" = "workflow_dispatch"' in scripts
+    assert "git fetch --no-tags origin main:refs/remotes/origin/main" in scripts
+    assert "git merge-base" in scripts
+    assert "refs/heads/release/*" in scripts
+    assert "git rev-list --count" in scripts
+    assert "dispatch release range is unexpectedly empty" in scripts
+    assert "release HEAD is unrelated to origin/main" in scripts
     # New branches must still produce a real, bounded range: not "scan nothing"
     # (silent skip) and not "scan all history" (permanently red on the old
     # frontend/.env incident). The pushed ref itself has to be excluded from the
@@ -233,7 +241,7 @@ def test_compose_validator_runs_offline() -> None:
 def test_image_build_publishes_outputs(jobs: dict) -> None:
     job = jobs["image-build"]
     assert job["outputs"]["digest"] == "${{ steps.build.outputs.digest }}"
-    assert job["outputs"]["image"] == "${{ steps.meta.outputs.image }}"
+    assert "image" not in job["outputs"], "secret-derived image names must not cross job outputs"
     build = _step_using(job, "docker/build-push-action")
     assert build["id"] == "build"
     assert build["with"]["push"] is True
@@ -249,6 +257,7 @@ def test_image_scan_and_sbom_depend_only_on_image_build(jobs: dict) -> None:
 
 def test_image_scan_is_blocking_on_critical_and_high(jobs: dict) -> None:
     job = jobs["image-scan"]
+    assert job["env"]["IMAGE_REPOSITORY"] == "${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent"
     assert job.get("continue-on-error") in (None, False)
     trivy = _step_using(job, "aquasecurity/trivy-action")
     assert trivy["with"]["image-ref"] == DIGEST_ADDRESSED_REF
@@ -261,6 +270,7 @@ def test_image_scan_is_blocking_on_critical_and_high(jobs: dict) -> None:
 
 def test_image_sbom_is_generated_for_the_same_digest(jobs: dict) -> None:
     job = jobs["image-sbom"]
+    assert job["env"]["IMAGE_REPOSITORY"] == "${{ secrets.DOCKERHUB_USERNAME }}/llm-travel-agent"
     assert job.get("continue-on-error") in (None, False)
     sbom = _step_using(job, "anchore/sbom-action")
     assert sbom["with"]["image"] == DIGEST_ADDRESSED_REF
@@ -277,7 +287,8 @@ def test_scan_sbom_and_promote_address_the_identical_digest(jobs: dict) -> None:
     assert _normalise(sbom_ref) == DIGEST_ADDRESSED_REF
     assert _normalise(trivy_ref) == _normalise(sbom_ref), "scan and SBOM must analyse the same digest"
     promote_script = _run_text(jobs["promote"], "Promote scanned digest")
-    assert DIGEST_ADDRESSED_REF in _normalise(promote_script), "promote must pull the same digest"
+    assert '"$IMAGE_REPOSITORY@${{ needs.image-build.outputs.digest }}"' in promote_script
+    assert "needs.image-build.outputs.image" not in promote_script
 
 
 # --------------------------------------------------------------------------- #
@@ -303,7 +314,8 @@ def test_promote_retags_instead_of_rebuilding(jobs: dict) -> None:
     assert not any("build-push-action" in uses for uses in used), "promote must not rebuild the image"
     scripts = " ".join(_normalise(step.get("run", "")) for step in _steps(job))
     assert "imagetools create" in scripts
-    assert "--tag ${{ needs.image-build.outputs.image }}:latest" in scripts
+    assert '--tag "$IMAGE_REPOSITORY:latest"' in scripts
+    assert "needs.image-build.outputs.image" not in scripts
     assert "docker build " not in scripts and "buildx build" not in scripts
 
 
