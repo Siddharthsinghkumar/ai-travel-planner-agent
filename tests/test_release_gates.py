@@ -157,8 +157,16 @@ def test_secret_scan_uses_an_explicit_commit_range(jobs: dict) -> None:
     step_env = _step_named(jobs["secret-scan"], "scan").get("env") or {}
     assert step_env["PUSH_BEFORE"] == "${{ github.event.before }}"
     assert step_env["PUSH_SHA"] == "${{ github.sha }}"
+    assert step_env["EVENT_NAME"] == "${{ github.event_name }}"
     assert "PUSH_BEFORE" in scripts and "PUSH_SHA" in scripts
     assert "${PUSH_BEFORE}..${PUSH_SHA}" in scripts, "incremental pushes must scan before..after"
+    assert '"${EVENT_NAME}" = "workflow_dispatch"' in scripts
+    assert "git fetch --no-tags origin main:refs/remotes/origin/main" in scripts
+    assert "git merge-base" in scripts
+    assert "refs/heads/release/*" in scripts
+    assert "git rev-list --count" in scripts
+    assert "dispatch release range is unexpectedly empty" in scripts
+    assert "release HEAD is unrelated to origin/main" in scripts
     # New branches must still produce a real, bounded range: not "scan nothing"
     # (silent skip) and not "scan all history" (permanently red on the old
     # frontend/.env incident). The pushed ref itself has to be excluded from the

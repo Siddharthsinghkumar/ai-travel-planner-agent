@@ -328,12 +328,44 @@ jobs:
           persist-credentials: false
       - name: Scan introduced commits for secrets
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
           PUSH_REF: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ -n "${PUSH_BEFORE}" ] \
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            case "${GITHUB_REF}" in
+              refs/heads/release/*) ;;
+              *) echo "workflow_dispatch secret scan requires a release/* ref" >&2; exit 1 ;;
+            esac
+            # Dispatch has no github.event.before. Fetch the protected base and
+            # scan only commits reachable from this release ref after its
+            # merge-base with main; never fall back to an unbounded history scan.
+            git fetch --no-tags origin main:refs/remotes/origin/main
+            main_sha="$(git rev-parse --verify refs/remotes/origin/main^{commit})" || {
+              echo "unable to resolve fetched origin/main" >&2
+              exit 1
+            }
+            head_sha="$(git rev-parse --verify "${PUSH_SHA}^{commit}")" || {
+              echo "unable to resolve dispatch HEAD" >&2
+              exit 1
+            }
+            merge_base="$(git merge-base "${main_sha}" "${head_sha}")" || {
+              echo "release HEAD is unrelated to origin/main" >&2
+              exit 1
+            }
+            git merge-base --is-ancestor "${merge_base}" "${head_sha}" || {
+              echo "merge-base is not an ancestor of dispatch HEAD" >&2
+              exit 1
+            }
+            commit_count="$(git rev-list --count "${merge_base}..${head_sha}")"
+            [ "${commit_count}" -gt 0 ] || {
+              echo "dispatch release range is unexpectedly empty" >&2
+              exit 1
+            }
+            scan_range="${merge_base}..${head_sha}"
+          elif [ -n "${PUSH_BEFORE}" ] \
             && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
             && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
             scan_range="${PUSH_BEFORE}..${PUSH_SHA}"
