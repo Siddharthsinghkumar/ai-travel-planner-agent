@@ -3,9 +3,18 @@ name: CI
 on:
   push:
     branches: [ main, dev ]
+  pull_request:
+    branches: [ dev ]
+  workflow_dispatch:
+    inputs:
+      run_image_gates:
+        description: "Build, scan, and SBOM this release/* ref (pushes a staging tag)"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
   issues: write
 
 jobs:
@@ -224,7 +233,14 @@ jobs:
   auto-merge:
     needs: [lint, fast-tests, slow-tests, ragas-eval, frontend-levasion, zap-baseline, semgrep-async-db, import-check, pip-audit, npm-audit, secret-scan, compose-config, image-scan, image-sbom]
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/dev'
+    permissions:
+      contents: write
+    # Missing repository variables are intentionally fail-closed. These must be
+    # enabled by an owner after branch protection and required checks are ready.
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/dev' &&
+      vars.CI_RELEASE_AUTOMATION == 'enabled'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -372,7 +388,15 @@ jobs:
     needs: [lint, fast-tests, slow-tests, semgrep-async-db, import-check, pip-audit, npm-audit, frontend-levasion, secret-scan, compose-config]
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    if: github.ref == 'refs/heads/dev'
+    # Normal release builds require the owner-enabled dev push path. A manual
+    # dispatch may build only an exact release/* ref when explicitly requested.
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/dev' &&
+       vars.CI_RELEASE_AUTOMATION == 'enabled') ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/heads/release/') &&
+       inputs.run_image_gates == true)
     outputs:
       digest: ${{ steps.build.outputs.digest }}
       image: ${{ steps.meta.outputs.image }}
@@ -448,7 +472,13 @@ jobs:
     needs: [image-build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: github.ref == 'refs/heads/dev'
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/dev' &&
+       vars.CI_RELEASE_AUTOMATION == 'enabled') ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/heads/release/') &&
+       inputs.run_image_gates == true)
     steps:
       - name: Login to DockerHub
         uses: docker/login-action@v3
@@ -479,7 +509,13 @@ jobs:
     needs: [image-build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: github.ref == 'refs/heads/dev'
+    if: >-
+      (github.event_name == 'push' &&
+       github.ref == 'refs/heads/dev' &&
+       vars.CI_RELEASE_AUTOMATION == 'enabled') ||
+      (github.event_name == 'workflow_dispatch' &&
+       startsWith(github.ref, 'refs/heads/release/') &&
+       inputs.run_image_gates == true)
     steps:
       - name: Login to DockerHub
         uses: docker/login-action@v3
@@ -508,8 +544,13 @@ jobs:
     needs: [image-build, image-scan, image-sbom, auto-merge]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Promotion is a separate owner-controlled approval from release automation.
+    # It is impossible from PR and workflow_dispatch events.
     if: >-
+      github.event_name == 'push' &&
       github.ref == 'refs/heads/dev' &&
+      vars.CI_RELEASE_AUTOMATION == 'enabled' &&
+      vars.CI_PRODUCTION_PROMOTION == 'enabled' &&
       needs.image-build.result == 'success' &&
       needs.image-scan.result == 'success' &&
       needs.image-sbom.result == 'success' &&
