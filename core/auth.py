@@ -250,3 +250,46 @@ async def get_current_principal(
     if principal is None:
         raise _unauthorized()
     return principal
+
+
+async def get_search_principal(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
+) -> Optional[AuthenticatedPrincipal]:
+    """Resolve search auth, requiring an invite only for the pilot release gate.
+
+    Keeping this separate from the generic optional dependency lets public/dev
+    mode remain backwards compatible while making every planner route fail
+    closed in the canonical pilot runtime.
+    """
+    diagnostics = await get_optional_principal_diagnostics(request, credentials)
+    gate_enabled = get_env_bool("PILOT_RELEASE_GATE", default=False)
+    # The pilot gate is an explicit auth contract even under TESTING=1; the
+    # test-only bypass must not make a production-shaped gate porous.
+    if _is_auth_disabled() and not gate_enabled:
+        return _TEST_PRINCIPAL
+    if diagnostics.principal is not None:
+        return diagnostics.principal
+    if not gate_enabled:
+        if diagnostics.auth_rejected:
+            raise _unauthorized(diagnostics.auth_error_message or "Invalid authentication token.")
+        return None
+    request.state.search_auth_error = "invalid_invite" if diagnostics.auth_rejected else "invite_required"
+    return None
+
+
+def enforce_search_principal(request: Request, principal: Optional[AuthenticatedPrincipal]) -> None:
+    """Raise the pilot invite denial after FastAPI has validated the request body."""
+    if not get_env_bool("PILOT_RELEASE_GATE", default=False) or principal is not None:
+        return
+    code = str(getattr(request.state, "search_auth_error", "invite_required"))
+    if code == "invalid_invite":
+        message = "That pilot invite is invalid or expired. Enter a valid invite to continue."
+    else:
+        code = "invite_required"
+        message = "A pilot invite is required before searching."
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={"error": code, "message": message},
+        headers={"WWW-Authenticate": "Bearer"},
+    )

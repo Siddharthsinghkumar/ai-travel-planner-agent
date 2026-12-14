@@ -43,6 +43,31 @@ export BACKUP_DIR=/srv/levasion/backups
 
    Confirm only `caddy` has `published` ports (80/443) and that `api`,
    `postgres`, `prometheus` and `grafana` publish none.
+
+   Before any `up`, create the reviewed release manifest from
+   `deploy/release-manifest.example.json`. Set `EXPECTED_RELEASE_COMMIT` to the
+   reviewed 40-hex source commit, `api_env_sha256` to
+   `sha256sum "$API_ENV_FILE"`, `compose_overlay_sha256` to
+   `sha256sum deploy/compose.prod.yml`, and `frontend_dist_sha256` to
+   `python3 -c 'from scripts.pilot_offline_readiness import tree_sha256; import os; print(tree_sha256(os.environ["FRONTEND_DIST_DIR"]))'`.
+   Keep these values in the owner-controlled manifest outside the checkout and
+   run the bounded offline input check:
+   check. It hashes the protected API env and every staged frontend file,
+   compares both to the exact immutable `API_IMAGE` and reviewed source
+   provenance, checks the pilot caps and `PILOT_RELEASE_GATE=1`, and prints
+   external items as `UNVERIFIED`; a pass is not a provider/TLS/runtime claim:
+
+   ```bash
+   chmod 600 "$COMPOSE_ENV_FILE" /home/llm-agent/release-manifest.json
+   /usr/bin/python3 scripts/pilot_offline_readiness.py \
+     --compose-env "$COMPOSE_ENV_FILE" \
+     --release-manifest /home/llm-agent/release-manifest.json \
+     --compose-file deploy/compose.prod.yml
+   ```
+
+   Resolve compose only after that check. Do not replace digest references with
+   tags or copy secrets into the checkout. `deploy/compose.env.example` is a
+   shape-only sample; placeholders are never evidence of readiness.
 5. Start the stack:
 
    ```bash

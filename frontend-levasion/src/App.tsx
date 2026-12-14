@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Link, Navigate } from 'react-router-dom';
 import Explore from './pages/Explore';
 import Planner from './pages/Planner';
 import { recordPilotEvent } from './lib/pilotAnalytics';
+import PilotTransparency from './components/PilotTransparency';
 
 function App() {
   useEffect(() => {
@@ -27,6 +28,7 @@ function App() {
             <Route path="/checkout" element={<Navigate to="/planner" replace />} />
           </Routes>
         </main>
+        <PilotTransparency />
       </div>
     </BrowserRouter>
   );

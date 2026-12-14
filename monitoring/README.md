@@ -102,6 +102,12 @@ Alert rules in `monitoring/alerts.yml` are loaded by Prometheus and can be inspe
 
 These are local warning heuristics for validation/triage, not a complete on-call alerting setup.
 
+Before a pilot window, the owner must record the alert receiver,
+silence/escalation procedure, and a synthetic notification test. This
+repository only supplies Prometheus expressions; it does not prove that
+notifications are delivered. Keep receiver evidence outside this checkout and
+never put bot tokens in Compose env examples.
+
 ## 5) Stop Monitoring
 
 ```bash

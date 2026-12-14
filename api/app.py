@@ -53,7 +53,7 @@ from core.structured_logging import setup_structlog
 from core.health import full_health_check
 from core.async_llm_client import init_llm_client, close_llm_client
 import core.metrics as app_metrics
-from core.auth import AuthenticatedPrincipal, get_current_principal, get_optional_principal
+from core.auth import AuthenticatedPrincipal, enforce_search_principal, get_current_principal, get_search_principal
 from core.signal_handler import setup_signal_handlers
 from core.env_config import get_env_bool, get_env_float, get_env_int, get_env_str, is_env_set
 from core import pilot_analytics
@@ -1828,7 +1828,13 @@ class V2AskRequest(BaseModel):
     thread_id: Optional[str] = None
 
 @app.post("/v2/ask")
-async def ask_v2(req: V2AskRequest, stream: bool = False):
+async def ask_v2(
+    req: V2AskRequest,
+    request: Request,
+    stream: bool = False,
+    principal: Optional[AuthenticatedPrincipal] = Depends(get_search_principal),
+):
+    enforce_search_principal(request, principal)
     thread_id = req.thread_id or str(uuid.uuid4())
     config = {"configurable": {"thread_id": thread_id}}
     
@@ -1860,7 +1866,7 @@ async def ask(
     request: Request,
     stream: bool = False,
     async_job: bool = Query(False, description="Enqueue request as background job"),
-    principal: Optional[AuthenticatedPrincipal] = Depends(get_optional_principal),
+    principal: Optional[AuthenticatedPrincipal] = Depends(get_search_principal),
 ):
     """
     Plan a trip based on the user's request.
@@ -1870,6 +1876,7 @@ async def ask(
         - If `stream=true`, returns a Server‑Sent Events (SSE) stream of tokens.
     """
     # Define global timeout early so it's available in exception handlers
+    enforce_search_principal(request, principal)
     GLOBAL_TIMEOUT = _resolve_request_timeout()
 
     # Use the already normalized values from the model
