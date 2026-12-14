@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type Route } from '@playwright/test';
 
 const API_ORIGIN = 'http://127.0.0.1:8010';
 const QUERY = 'Find a synthetic flight DEL to FCO on 2027-04-12.';
