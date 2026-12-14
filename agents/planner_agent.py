@@ -6915,6 +6915,12 @@ Please recommend the best flight, explain why it matches their preferences, ment
 # Session logging (sync)
 # ----------------------------------------------------------------------
 def save_session(user_query: str, agent_reasoning: dict, tool_output: dict, final_response: str, user_id: Optional[str] = None):
+    # The pilot discloses aggregate measurement only; do not create new raw
+    # session_history rows while the explicit pilot release gate is enabled.
+    # In-memory session context and existing rows remain available as-is.
+    if get_env_bool("PILOT_RELEASE_GATE", default=False):
+        logger.info("Pilot release gate enabled; raw session history write skipped")
+        return
     if not DB_AVAILABLE:
         logger.debug("Session logging skipped (database not available)")
         return

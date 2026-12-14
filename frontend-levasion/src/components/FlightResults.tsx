@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { API_BASE, ApiError, clearConfiguredAuthToken, hasConfiguredAuthToken, pilotAllowanceMessage, postJson, setConfiguredAuthToken } from "../lib/api";
+import { API_BASE, ApiError, BOOKING_AUTH_TOKEN_CHANGED_EVENT, clearConfiguredAuthToken, getConfiguredAuthToken, hasConfiguredAuthToken, pilotAllowanceMessage, postJson, setConfiguredAuthToken } from "../lib/api";
 import { recordPilotEvent } from "../lib/pilotAnalytics";
 import type { BookingResolveHandoffResponse, Flight, TripPlan } from "../lib/types";
 
@@ -112,9 +112,9 @@ export default function FlightResults({ plan, query }: Props) {
     });
   }, [plan]);
   const [rowStates, setRowStates] = useState<Record<string, RowState>>({});
+  const [clearedProviderKeys, setClearedProviderKeys] = useState<Set<string>>(() => new Set());
   const [inviteDraft, setInviteDraft] = useState("");
   const [authPromptKey, setAuthPromptKey] = useState<string | null>(null);
-  const [inviteActive, setInviteActive] = useState(() => hasConfiguredAuthToken());
   const inviteInputRef = useRef<HTMLInputElement | null>(null);
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
@@ -141,9 +141,24 @@ export default function FlightResults({ plan, query }: Props) {
     controller.current?.abort();
   }, []);
 
+  useEffect(() => {
+    const handleInviteChange = () => {
+      if (getConfiguredAuthToken()) return;
+      setInviteDraft("");
+      setAuthPromptKey(null);
+      sequence.current += 1;
+      controller.current?.abort();
+      controller.current = null;
+      setRowStates({});
+      setClearedProviderKeys(new Set(flights.map(flightKey)));
+    };
+    window.addEventListener(BOOKING_AUTH_TOKEN_CHANGED_EVENT, handleInviteChange);
+    return () => window.removeEventListener(BOOKING_AUTH_TOKEN_CHANGED_EVENT, handleInviteChange);
+  }, [flights]);
+
   async function resolveProvider(flight: Flight) {
     const key = flightKey(flight);
-    if (readyProvider(flight) || rowStates[key]?.url || rowStates[key]?.loading) return;
+    if ((!clearedProviderKeys.has(key) && readyProvider(flight)) || rowStates[key]?.url || rowStates[key]?.loading) return;
     const requestId = ++sequence.current;
     controller.current?.abort();
     const activeController = new AbortController();
@@ -198,7 +213,6 @@ export default function FlightResults({ plan, query }: Props) {
     const token = inviteDraft.trim();
     if (!token) return;
     setConfiguredAuthToken(token);
-    setInviteActive(true);
     setInviteDraft("");
     setAuthPromptKey(null);
     void resolveProvider(flight);
@@ -206,13 +220,13 @@ export default function FlightResults({ plan, query }: Props) {
 
   function clearInvite() {
     clearConfiguredAuthToken();
-    setInviteActive(false);
     setInviteDraft("");
     setAuthPromptKey(null);
     sequence.current += 1;
     controller.current?.abort();
     controller.current = null;
     setRowStates({});
+    setClearedProviderKeys(new Set(flights.map(flightKey)));
   }
 
   if (!flights.length) {
@@ -222,7 +236,7 @@ export default function FlightResults({ plan, query }: Props) {
   return (
     <section className="mx-auto max-w-5xl px-6 py-10" aria-labelledby="flight-results-title">
       <div className="mb-6"><p className="text-xs uppercase tracking-[0.25em] text-amber-400">Your itinerary</p><h2 id="flight-results-title" className="mt-2 text-3xl font-light">Flight options</h2><p className="mt-2 text-sm text-zinc-400">Review the returned flight details. Any fare shown is from search results and can change.</p></div>
-      {inviteActive && (
+      {hasConfiguredAuthToken() && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-3">
           <p className="text-sm text-zinc-300">Pilot invite is active for this browser.</p>
           <button data-testid="clear-invite" type="button" onClick={clearInvite} className="rounded-full border border-zinc-600 px-4 py-2 text-sm text-zinc-200 hover:bg-zinc-800">Clear invite</button>
@@ -232,7 +246,7 @@ export default function FlightResults({ plan, query }: Props) {
         {flights.map((flight, index) => {
           const key = flightKey(flight);
           const savedState = rowStates[key];
-          const existingProvider = readyProvider(flight);
+          const existingProvider = clearedProviderKeys.has(key) ? null : readyProvider(flight);
           const provider = existingProvider || (savedState?.url ? { url: savedState.url, provider: savedState.provider || "" } : null);
           const message = savedState?.message || (existingProvider ? "Provider link is available. Fare and availability may change on the provider’s site." : "");
           const hasStopCount = flight.stops !== undefined && flight.stops !== null && String(flight.stops).trim() !== "";

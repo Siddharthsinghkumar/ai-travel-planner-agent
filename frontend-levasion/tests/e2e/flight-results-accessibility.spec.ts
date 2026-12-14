@@ -8,9 +8,10 @@ const flight = {
   price_inr: 28400, duration_min: 580, stops: 1, date: '2027-04-12', booking_token: 'sa204-token',
 };
 
-async function setup(page: Page) {
+async function setup(page: Page, embeddedReady = false) {
+  const readyFlight = embeddedReady ? { ...flight, handoff_url: 'https://book.example.test/embedded', booking_handoff: { status: 'booking_ready', provider: 'Embedded provider' } } : flight;
   const stream = `data: itinerary\n\ndata: [DONE_JSON]${JSON.stringify({
-    best_flight: flight, all_flights: [flight], top_flights: [flight], result_status: 'success',
+    best_flight: readyFlight, all_flights: [readyFlight], top_flights: [readyFlight], result_status: 'success',
   })}\n\nevent: done\ndata: \n\n`;
   await page.route('**/*', async (route: Route) => {
     const request = route.request();
@@ -74,5 +75,16 @@ test('ready booking link has an explicit new-tab accessible name and invite can 
   await clear.focus();
   await page.keyboard.press('Enter');
   await expect(clear).toHaveCount(0);
+  await expect(row.getByRole('button', { name: 'Find provider link' })).toBeVisible();
+});
+
+test('embedded ready link does not trigger lookup and resets after invite clear', async ({ page }) => {
+  await page.addInitScript(({ token }) => window.localStorage.setItem('travelyst_auth_token', token), { token: TOKEN });
+  await setup(page, true);
+  const row = await generate(page);
+  await expect(row.getByTestId('provider-link')).toHaveAttribute('href', 'https://book.example.test/embedded');
+  await expect(row.getByTestId('resolve-provider')).toHaveCount(0);
+  await page.getByTestId('clear-invite').click();
+  await expect(row.getByTestId('provider-link')).toHaveCount(0);
   await expect(row.getByRole('button', { name: 'Find provider link' })).toBeVisible();
 });

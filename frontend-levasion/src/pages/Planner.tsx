@@ -2,6 +2,7 @@ import { useStreamingPlan } from '../hooks/useStreamingPlan';
 import { useLocation } from 'react-router-dom';
 import { useRef, useState, type FormEvent } from 'react';
 import FlightResults from '../components/FlightResults';
+import SearchInviteForm from '../components/SearchInviteForm';
 import { recordPilotEvent } from '../lib/pilotAnalytics';
 
 export default function Planner() {
@@ -9,7 +10,7 @@ export default function Planner() {
   const initialQuery = typeof location.state?.query === 'string' ? location.state.query : '';
   const [query, setQuery] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
-  const { start, cancel, tokens, isStreaming, error, reasoningSteps, finalJson } = useStreamingPlan();
+  const { start, cancel, tokens, isStreaming, error, inviteStatus, reasoningSteps, finalJson } = useStreamingPlan();
   // isStreaming is state, so two submit events in the same tick can otherwise
   // both observe false before React commits the first start().
   const submitLockRef = useRef(false);
@@ -24,6 +25,13 @@ export default function Planner() {
     void start({ user_query: request }).finally(() => {
       submitLockRef.current = false;
     });
+  };
+
+  const retrySearch = () => {
+    const request = submittedQuery.trim();
+    if (!request || isStreaming || submitLockRef.current) return;
+    submitLockRef.current = true;
+    void start({ user_query: request }).finally(() => { submitLockRef.current = false; });
   };
 
   const debugResults = finalJson?.debug_info;
@@ -74,6 +82,8 @@ export default function Planner() {
             {error}
           </div>
         )}
+
+        {inviteStatus && <SearchInviteForm status={inviteStatus} onRetry={retrySearch} />}
 
         <div className="bg-zinc-900 border border-gray-800 rounded-2xl p-6 min-h-[300px]">
           <h3 className="text-xl mb-4 text-amber-500">Concierge Insights</h3>

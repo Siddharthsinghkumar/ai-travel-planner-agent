@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API_BASE, pilotAllowanceMessage } from "../lib/api";
+import { API_BASE, BOOKING_AUTH_TOKEN_CHANGED_EVENT, getConfiguredAuthToken, pilotAllowanceMessage } from "../lib/api";
 import type { AskPayload, TripPlan } from "../lib/types";
 
 const IDLE_TIMEOUT_MS = 60_000;
@@ -33,6 +33,7 @@ export function useStreamingPlan() {
   const [reasoningSteps, setReasoningSteps] = useState<string[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [inviteStatus, setInviteStatus] = useState<"required" | "invalid" | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const mountedRef = useRef(false);
@@ -54,6 +55,22 @@ export function useStreamingPlan() {
     setIsStreaming(false);
     setError("Request stopped before completion.");
   }, []);
+
+  const clearInviteStatus = useCallback(() => {
+    requestIdRef.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    setInviteStatus(null);
+    setError(null);
+  }, []);
+
+  useEffect(() => {
+    const handleInviteChange = () => {
+      if (!getConfiguredAuthToken()) clearInviteStatus();
+    };
+    window.addEventListener(BOOKING_AUTH_TOKEN_CHANGED_EVENT, handleInviteChange);
+    return () => window.removeEventListener(BOOKING_AUTH_TOKEN_CHANGED_EVENT, handleInviteChange);
+  }, [clearInviteStatus]);
 
   const start = useCallback(async (payload: AskPayload) => {
     const requestId = ++requestIdRef.current;
@@ -78,18 +95,35 @@ export function useStreamingPlan() {
     setFinalJson(null);
     setReasoningSteps([]);
     setError(null);
+    setInviteStatus(null);
     setIsStreaming(true);
     armIdleTimer();
 
     try {
+      const searchHeaders: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" };
+      const inviteToken = getConfiguredAuthToken();
+      // Only attach the invite to the same-origin API or an explicitly
+      // configured backend. This avoids leaking a stored invite to an
+      // accidental/redirected third-party endpoint.
+      const configuredBackend = Boolean(String(import.meta.env.VITE_API_BASE_URL || "").trim());
+      let trustedBackend = configuredBackend;
+      if (!trustedBackend && typeof window !== "undefined") {
+        try { trustedBackend = new URL(API_BASE, window.location.href).origin === window.location.origin; } catch { trustedBackend = false; }
+      }
+      if (inviteToken && trustedBackend) searchHeaders.Authorization = `Bearer ${inviteToken}`;
       const response = await fetch(`${API_BASE}/ask?stream=true`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        headers: searchHeaders,
         body: JSON.stringify(payload),
         signal: controller.signal,
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
+        const detail = body && typeof body === "object" && body.detail && typeof body.detail === "object" ? body.detail : body;
+        const inviteCode = detail && typeof detail === "object" ? (detail as Record<string, unknown>).error : undefined;
+        if (response.status === 401 && (inviteCode === "invite_required" || inviteCode === "invalid_invite")) {
+          setInviteStatus(inviteCode === "invalid_invite" ? "invalid" : "required");
+        }
         responseRetryAfter = Number(response.headers.get("Retry-After"));
         const friendly = pilotAllowanceMessage(body, Number.isFinite(responseRetryAfter) ? responseRetryAfter : undefined);
         throw new Error(friendly || errorMessage(body, `Request failed (HTTP ${response.status}).`));
@@ -191,5 +225,5 @@ export function useStreamingPlan() {
     }
   }, []);
 
-  return { start, cancel, tokens, isStreaming, error, reasoningSteps, finalJson };
+  return { start, cancel, clearInviteStatus, tokens, isStreaming, error, inviteStatus, reasoningSteps, finalJson };
 }
