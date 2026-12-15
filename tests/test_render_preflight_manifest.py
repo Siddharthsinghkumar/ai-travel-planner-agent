@@ -51,3 +51,23 @@ def test_render_preflight_rejects_non_mapping_yaml_without_crashing() -> None:
     assert result.returncode == 1
     assert "exactly one service" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_render_preflight_rejects_free_tier_max_shutdown_delay() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        invalid = Path(directory) / "render.yaml"
+        invalid.write_text(
+            (ROOT / "render.yaml").read_text(encoding="utf-8").replace(
+                "    envVars:\n", "    maxShutdownDelaySeconds: 30\n    envVars:\n", 1
+            ),
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, "scripts/render_preflight.py", "--blueprint", str(invalid)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    assert result.returncode == 1
+    assert "maxShutdownDelaySeconds" in result.stderr

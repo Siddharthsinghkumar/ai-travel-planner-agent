@@ -55,7 +55,13 @@ def main() -> int:
         errors.append("blueprint must quote/set autoDeployTrigger to off")
     if service.get("healthCheckPath") != "/health/live":
         errors.append("blueprint must use no-provider /health/live")
-    forbidden_service_fields = {"disk", "preDeployCommand", "initialDeployHook", "startCommand"}
+    forbidden_service_fields = {
+        "disk",
+        "initialDeployHook",
+        "maxShutdownDelaySeconds",
+        "preDeployCommand",
+        "startCommand",
+    }
     present_forbidden = forbidden_service_fields.intersection(service)
     if present_forbidden:
         errors.append("blueprint contains forbidden free-pilot fields: " + ", ".join(sorted(present_forbidden)))
