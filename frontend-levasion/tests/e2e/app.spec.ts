@@ -416,4 +416,48 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
     expect(apiRequests.filter(({ path }) => path === '/booking/handoff/resolve')).toHaveLength(1);
     expect(unexpectedRequests).toEqual([]);
   });
+
+  test('loads Tailwind runtime utilities for the entry layout', async ({ page }) => {
+    await page.goto('/');
+    const shell = page.locator('main');
+    await expect(shell).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Where will you escape to?' })).toBeVisible();
+    await expect(shell).toHaveCSS('flex-grow', '1');
+    const planButton = page.getByRole('button', { name: 'Plan Trip' });
+    const pill = await planButton.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const radius = Number.parseFloat(style.borderTopLeftRadius);
+      return { radius, height: element.getBoundingClientRect().height };
+    });
+    expect(pill.radius).toBeGreaterThanOrEqual(pill.height / 2);
+  });
+
+  test('keeps the Explore controls usable at 320px and 390px widths', async ({ page }) => {
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/');
+      const plannerLink = page.getByRole('link', { name: 'Planner' });
+      const input = page.getByRole('textbox', { name: 'Describe the trip you want to plan' });
+      const planButton = page.getByRole('button', { name: 'Plan Trip' });
+      await expect(plannerLink).toBeVisible();
+      await expect(input).toBeVisible();
+      await expect(planButton).toBeVisible();
+      const geometry = await page.evaluate(() => {
+        const rect = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
+        const inputRect = rect('input[aria-label="Describe the trip you want to plan"]');
+        const buttonRect = rect('button[type="submit"]');
+        const plannerRect = [...document.querySelectorAll('a')].find((a) => a.textContent?.trim() === 'Planner')?.getBoundingClientRect();
+        const toggleRect = document.querySelector('.pilot-transparency__toggle')?.getBoundingClientRect();
+        return { inputRect, buttonRect, plannerRect, toggleRect, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth };
+      });
+      expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+      expect(geometry.plannerRect?.right).toBeLessThanOrEqual(width);
+      expect(geometry.inputRect?.right).toBeLessThanOrEqual(width);
+      expect(geometry.buttonRect?.right).toBeLessThanOrEqual(width);
+      expect(geometry.buttonRect?.top).toBeGreaterThanOrEqual(geometry.inputRect?.bottom ?? 0);
+      await input.focus();
+      await expect(input).toBeFocused();
+      expect(geometry.toggleRect?.top ?? 0).toBeGreaterThanOrEqual(geometry.inputRect?.bottom ?? 0);
+    }
+  });
 });
