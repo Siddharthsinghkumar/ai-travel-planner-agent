@@ -37,6 +37,37 @@ async function routeAsk(page: Page, responses: Array<{ status?: number; body: st
 }
 
 test.describe('stream lifecycle resilience', () => {
+  test('keeps a cold-start stream open past the normal idle budget until its first chunk', async ({ page }) => {
+    await page.addInitScript(({ coldStartPlan }) => {
+      // Keep this browser fixture fast while preserving the timeout ordering:
+      // the first-chunk budget is 120s, the post-chunk idle budget is 60s.
+      const nativeSetTimeout = window.setTimeout.bind(window);
+      window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        const scaled = timeout === 120_000 ? 25 : timeout === 60_000 ? 10 : timeout;
+        return nativeSetTimeout(handler, scaled, ...args);
+      }) as typeof window.setTimeout;
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!requestUrl.includes('/ask?stream=true')) return nativeFetch(input, init);
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            nativeSetTimeout(() => controller.enqueue(encoder.encode('data: first chunk\n\n')), 15);
+            nativeSetTimeout(() => controller.enqueue(encoder.encode(`data: [DONE_JSON]${coldStartPlan}\n\n`)), 20);
+            nativeSetTimeout(() => controller.close(), 25);
+          },
+        });
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      };
+    }, { coldStartPlan: JSON.stringify({ ...plan, llm_response: 'cold-start result' }) });
+    await page.goto('/planner');
+    await page.getByRole('textbox').first().fill(QUERY);
+    await page.getByRole('button', { name: 'Generate Itinerary' }).click();
+    await expect(page.getByTestId('flight-result').first()).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
   test('coalesces same-tick duplicate submits into one planning request', async ({ page }) => {
     const asks = await routeAsk(page, [{ body: stream(plan), delayMs: 150 }]);
     await page.goto('/planner');

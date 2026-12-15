@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, BOOKING_AUTH_TOKEN_CHANGED_EVENT, getConfiguredAuthToken, pilotAllowanceMessage } from "../lib/api";
 import type { AskPayload, TripPlan } from "../lib/types";
 
+const FIRST_CHUNK_TIMEOUT_MS = 120_000;
 const IDLE_TIMEOUT_MS = 60_000;
 const DONE_MARKER = "[DONE_JSON]";
 type ParsedFrame = { event: string | null; data: string };
@@ -79,6 +80,7 @@ export function useStreamingPlan() {
     controllerRef.current = controller;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
     let timedOut = false;
+    let receivedFirstChunk = false;
     let finalReceived = false;
     let pendingStreamError: string | null = null;
     let structuredStreamError: unknown = null;
@@ -88,7 +90,7 @@ export function useStreamingPlan() {
     const active = () => mountedRef.current && requestIdRef.current === requestId;
     const armIdleTimer = () => {
       if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => { timedOut = true; controller.abort(); }, IDLE_TIMEOUT_MS);
+      idleTimer = setTimeout(() => { timedOut = true; controller.abort(); }, receivedFirstChunk ? IDLE_TIMEOUT_MS : FIRST_CHUNK_TIMEOUT_MS);
     };
 
     setTokens("");
@@ -187,8 +189,12 @@ export function useStreamingPlan() {
       while (active()) {
         const { value, done } = await reader.read();
         if (done) break;
-        armIdleTimer();
-        buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
+        const decoded = decoder.decode(value, { stream: true });
+        if (decoded.length > 0) {
+          receivedFirstChunk = true;
+          armIdleTimer();
+        }
+        buffer = (buffer + decoded).replace(/\r\n/g, "\n");
         let separator = buffer.indexOf("\n\n");
         while (separator >= 0) {
           processFrame(buffer.slice(0, separator));

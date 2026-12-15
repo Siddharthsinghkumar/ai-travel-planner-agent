@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import json
 from typing import Mapping
 
 
@@ -35,3 +36,40 @@ def validate_production_pilot_caps(env: Mapping[str, str] | None = None) -> None
         errors.append(f"{TRAVELER_LIMIT_ENV} cannot exceed {PILOT_LIMIT_ENV}")
     if errors:
         raise RuntimeError("production pilot release gate failed: " + "; ".join(errors))
+
+
+def validate_single_origin_pilot_auth(env: Mapping[str, str] | None = None) -> None:
+    """Require at least one real invite/token for the public Render pilot.
+
+    Local Compose and test runtimes retain their existing auth contracts; this
+    guard is called only when the single-origin frontend is explicitly enabled.
+    """
+    values = os.environ if env is None else env
+    csv_tokens = str(values.get("AUTH_BEARER_TOKENS", "") or "").strip()
+    json_tokens = str(values.get("AUTH_BEARER_TOKENS_JSON", "") or "").strip()
+    single_token = str(values.get("AUTH_TOKEN", "") or "").strip()
+    valid_csv = any(
+        ":" in item
+        and item.split(":", 1)[0].strip()
+        and ":" not in item.split(":", 1)[1]
+        and item.split(":", 1)[1].strip()
+        for item in csv_tokens.split(",")
+    )
+    valid_json = False
+    if json_tokens:
+        try:
+            parsed = json.loads(json_tokens)
+            valid_json = isinstance(parsed, dict) and any(
+                isinstance(key, str)
+                and isinstance(token, str)
+                and key.strip()
+                and token.strip()
+                for key, token in parsed.items()
+            )
+        except (TypeError, ValueError):
+            valid_json = False
+    if not (valid_csv or valid_json or single_token):
+        raise RuntimeError(
+            "single-origin pilot release gate requires AUTH_BEARER_TOKENS, "
+            "AUTH_BEARER_TOKENS_JSON, or AUTH_TOKEN"
+        )

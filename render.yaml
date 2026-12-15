@@ -1,0 +1,68 @@
+# Render Blueprint for the reviewed pilot release.
+# This intentionally declares one Docker web service only. Neon is external;
+# do not add a Render Postgres database or a background worker here.
+services:
+  - type: web
+    name: llm-travel-agent-pilot
+    runtime: docker
+    branch: dev
+    plan: free
+    region: singapore
+    numInstances: 1
+    autoDeployTrigger: 'off'
+    healthCheckPath: /health/live
+    maxShutdownDelaySeconds: 30
+    envVars:
+      - key: PORT
+        value: '8000'
+      - key: SERVE_FRONTEND
+        value: '1'
+      - key: TESTING
+        value: '0'
+      - key: PILOT_RELEASE_GATE
+        value: '1'
+      - key: PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT
+        value: '2'
+      - key: PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT
+        value: '2'
+      - key: LLM_MODE
+        value: cloud_only
+      - key: USE_CLOUD_LLM
+        value: '1'
+      - key: CLOUD_PROVIDER_CHAIN
+        value: openai
+      - key: CLOUD_PROVIDER
+        value: openai
+      - key: PLANNER_PREWARM
+        value: '0'
+      - key: PRICE_TRACKER_ENABLED
+        value: '0'
+      - key: RUN_KEY_REFRESH
+        value: '0'
+      - key: KEY_MANAGER_LOCK_BACKEND
+        value: file
+      - key: ASYNC_JOB_REQUIRE_SINGLE_WORKER
+        value: '1'
+      - key: ALLOW_UNSAFE_ASYNC_JOBS
+        value: '0'
+      - key: ASYNC_JOB_FAIL_FAST_ON_UNSUPPORTED_TOPOLOGY
+        value: '0'
+      - key: BOOKING_HANDOFF_RESOLVE_ALLOW_LOCAL_DEV_WITHOUT_AUTH
+        value: '0'
+      - key: ENFORCE_SECRET_ENV_VALIDATION
+        value: '1'
+      - key: PILOT_ANALYTICS_COOKIE_SECURE
+        value: '1'
+      - key: APP_SECURITY_HEADERS_ENABLE_HSTS
+        value: '1'
+      - key: RAG_ENABLED
+        value: 'false'
+      # Same-origin browser traffic does not depend on a CORS allowlist, so
+      # ALLOWED_ORIGINS is intentionally omitted to avoid host bootstrap loops.
+      # These are deliberately dashboard-entered secrets; no values belong here.
+      - key: DATABASE_URL
+        sync: false
+      - key: AUTH_BEARER_TOKENS
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false

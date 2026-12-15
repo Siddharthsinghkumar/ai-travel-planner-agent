@@ -1,6 +1,7 @@
 # Nested env files and local build artifacts never enter the image context
 **/.env
 **/.env.*
+deploy/secrets/
 **/.terraform
 **/*.tfstate
 **/*.tfstate.*

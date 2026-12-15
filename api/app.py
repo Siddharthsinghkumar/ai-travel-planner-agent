@@ -45,7 +45,7 @@ import agents.planner_agent as planner_agent
 # Import exceptions through service layer to avoid direct tool imports at API layer
 from api.services_exceptions import AirlineAPIError, WeatherAPIError
 from core.pilot_allowance import PilotAllowanceExceeded
-from core.pilot_release_gate import validate_production_pilot_caps
+from core.pilot_release_gate import validate_production_pilot_caps, validate_single_origin_pilot_auth
 from core.traveler_allowance import TravelerAllowanceExceeded
 from core.http_client import close_client
 from core.request_context import set_request_id, get_request_id, set_principal_id, reset_principal_id
@@ -73,6 +73,7 @@ from core.llm_mode import (
     LLM_MODE_OLLAMA_ONLY,
     VALID_LLM_MODES,
 )
+from core.frontend_origin import frontend_response, serve_frontend_enabled, validate_frontend_dist
 from core import job_queue                     # background job worker
 from core.rate_limiter import SlidingWindowRateLimiter
 from core.api_key_manager import key_manager    # key rotation manager
@@ -1297,6 +1298,8 @@ async def lifespan(app: FastAPI):
 
     if get_env_bool("PILOT_RELEASE_GATE", default=False):
         validate_production_pilot_caps()
+        if serve_frontend_enabled():
+            validate_single_origin_pilot_auth()
 
     def _validate_secret_runtime_config() -> None:
         if not get_env_bool("ENFORCE_SECRET_ENV_VALIDATION", default=False):
@@ -1517,6 +1520,12 @@ app = FastAPI(
     title="LLM Travel Agent",
     lifespan=lifespan
 )
+
+# Render runs this image as a single origin only when explicitly opted in.  Do
+# this check during import so a bad image fails loudly rather than serving a
+# partially working API with a blank frontend.
+if serve_frontend_enabled():
+    validate_frontend_dist()
 app.include_router(
     build_booking_tracking_router(
         app,
@@ -1596,6 +1605,46 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+
+
+def _render_public_diagnostic_path(path: str) -> bool:
+    """Diagnostic surfaces are never public in the opt-in single-origin mode.
+
+    We deliberately do not inspect X-Forwarded-* headers: this process cannot
+    establish that a proxy sanitized them, so trusting them would make the
+    protection dependent on an unverified client-controlled value.
+    """
+    normalized = str(path or "").rstrip("/") or "/"
+    return (
+        normalized in {
+            "/docs",
+            "/redoc",
+            "/openapi.json",
+            "/metrics",
+            "/llm/options",
+            "/health/deep",
+            "/health/keys",
+        }
+        or normalized == "/debug"
+        or normalized.startswith("/debug/")
+        or normalized.startswith("/docs/")
+    )
+
+
+@app.middleware("http")
+async def deny_render_diagnostics(request: Request, call_next):
+    if serve_frontend_enabled() and (request.url.path or "/").rstrip("/") == "/health":
+        # The legacy /health probe performs dependency checks (including
+        # Ollama). Render's public origin only needs a cheap liveness response;
+        # the container/Render probe uses /health/live directly.
+        response = JSONResponse(status_code=200, content={"status": "alive"})
+        _apply_app_security_headers(request, response)
+        return response
+    if serve_frontend_enabled() and _render_public_diagnostic_path(request.url.path):
+        response = JSONResponse(status_code=403, content={"detail": "Forbidden"})
+        _apply_app_security_headers(request, response)
+        return response
+    return await call_next(request)
 
 
 # Middleware to log raw request bodies for debugging 422 errors
@@ -3546,3 +3595,49 @@ async def version():
         "git_commit": get_env_str("GIT_COMMIT", "unknown"),
         "file_mtime": os.path.getmtime(__file__)
     }
+
+
+async def _frontend_or_404(path: str):
+    if not serve_frontend_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    return frontend_response(path)
+
+
+@app.get("/", include_in_schema=False)
+async def frontend_root():
+    return await _frontend_or_404("/")
+
+
+@app.get("/planner", include_in_schema=False)
+async def frontend_planner():
+    return await _frontend_or_404("/planner")
+
+
+@app.get("/profile", include_in_schema=False)
+async def frontend_profile():
+    return await _frontend_or_404("/profile")
+
+
+@app.get("/checkout", include_in_schema=False)
+async def frontend_checkout():
+    return await _frontend_or_404("/checkout")
+
+
+@app.get("/index.html", include_in_schema=False)
+async def frontend_index():
+    return await _frontend_or_404("/index.html")
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+async def frontend_favicon():
+    return await _frontend_or_404("/favicon.svg")
+
+
+@app.get("/icons.svg", include_in_schema=False)
+async def frontend_icons():
+    return await _frontend_or_404("/icons.svg")
+
+
+@app.get("/assets/{asset_path:path}", include_in_schema=False)
+async def frontend_asset(asset_path: str):
+    return await _frontend_or_404(f"/assets/{asset_path}")
