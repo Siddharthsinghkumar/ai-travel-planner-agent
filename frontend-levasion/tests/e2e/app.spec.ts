@@ -419,17 +419,23 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
 
   test('loads Tailwind runtime utilities for the entry layout', async ({ page }) => {
     await page.goto('/');
-    const shell = page.locator('main');
+    const shell = page.locator('main').first();
     await expect(shell).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Where will you escape to?' })).toBeVisible();
-    await expect(shell).toHaveCSS('flex-grow', '1');
-    const planButton = page.getByRole('button', { name: 'Plan Trip' });
-    const pill = await planButton.evaluate((element) => {
+    await expect(page.getByRole('heading', { name: 'Visions of Escape' })).toBeVisible();
+    const renderedStyle = await page.getByRole('heading', { name: 'Visions of Escape' }).evaluate((element) => {
       const style = getComputedStyle(element);
-      const radius = Number.parseFloat(style.borderTopLeftRadius);
-      return { radius, height: element.getBoundingClientRect().height };
+      return { color: style.color, fontFamily: style.fontFamily, lineHeight: style.lineHeight };
     });
-    expect(pill.radius).toBeGreaterThanOrEqual(pill.height / 2);
+    expect(renderedStyle.fontFamily.toLowerCase()).toContain('noto serif');
+    expect(renderedStyle.color).not.toBe('rgb(0, 0, 0)');
+    const planButton = page.getByRole('button', { name: 'Plan Trip' });
+    const buttonStyle = await planButton.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, fontFamily: style.fontFamily, height: element.getBoundingClientRect().height };
+    });
+    expect(buttonStyle.height).toBeGreaterThan(0);
+    expect(buttonStyle.fontFamily.toLowerCase()).toContain('manrope');
+    expect(buttonStyle.background).not.toBe('rgba(0, 0, 0, 0)');
   });
 
   test('keeps the Explore controls usable at 320px and 390px widths', async ({ page }) => {

@@ -1,40 +1,24 @@
-
-import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Search } from 'lucide-react';
-
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { ArrowRight, ChevronDown, SlidersHorizontal } from 'lucide-react';
+import amalfi from '../assets/stitch/amalfi-coast-dusk.jpg';
+import bhutan from '../assets/stitch/paro-taktsang-mist.jpg';
+import './Explore.css';
+type FilterKey = 'climate' | 'aesthetic' | 'activity';
+const options: Record<FilterKey, string[]> = { climate: ['Warm', 'Temperate', 'Alpine'], aesthetic: ['Quiet luxury', 'Architectural', 'Wild & elemental'], activity: ['Slow travel', 'Cultural immersion', 'Restoration'] };
 export default function Explore() {
-  const navigate = useNavigate();
-  const [query, setQuery] = useState('');
-
-  const submitQuery = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const submittedQuery = query.trim();
-    if (!submittedQuery) return;
-    // Router state carries the query without exposing it in the URL.
-    navigate('/planner', { state: { query: submittedQuery } });
-  };
-
-  return (
-    <div className="flex flex-col items-center justify-center h-full p-4 md:p-8 space-y-6 md:space-y-8">
-      <div className="text-center space-y-3 md:space-y-4 max-w-2xl">
-        <h2 className="text-4xl md:text-5xl font-light tracking-tight">Where will you escape to?</h2>
-        <p className="text-gray-400 text-base md:text-lg">Experience frictionless travel planning with your AI concierge.</p>
-      </div>
-      <form onSubmit={submitQuery} className="w-full max-w-3xl relative flex flex-col gap-3 md:block">
-        <input 
-          type="text" 
-          aria-label="Describe the trip you want to plan"
-          placeholder="e.g. Find me a cheap flight from Delhi to Mumbai next Friday..." 
-          className="w-full bg-zinc-900 border border-gray-700 rounded-full py-3 md:py-4 px-5 md:pl-8 md:pr-44 text-base md:text-lg text-white focus:outline-none focus:border-amber-500 transition-colors placeholder-gray-500"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-        <button type="submit" disabled={!query.trim()} className="w-full md:w-auto md:absolute md:right-2 md:top-2 md:bottom-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 disabled:cursor-not-allowed text-black rounded-full px-6 py-3 md:py-0 flex items-center justify-center font-medium transition-colors">
-          <Search size={20} className="mr-2" />
-          Plan Trip
-        </button>
-      </form>
-    </div>
-  );
+  const navigate = useNavigate(); const location = useLocation(); const journalOpen = location.hash === '#journal'; const input = useRef<HTMLInputElement>(null); const journalClose = useRef<HTMLButtonElement>(null); const [query, setQuery] = useState(''); const [active, setActive] = useState<FilterKey | null>(null); const [panel, setPanel] = useState(false); const [filters, setFilters] = useState<Record<FilterKey, string>>({ climate: '', aesthetic: '', activity: '' });
+  const openJournal = useCallback(() => navigate({ pathname: location.pathname, search: location.search, hash: '#journal' }), [location.pathname, location.search, navigate]);
+  const closeJournal = useCallback(() => navigate({ pathname: location.pathname, search: location.search, hash: '' }, { replace: true }), [location.pathname, location.search, navigate]);
+  useEffect(() => {
+    if (!journalOpen) return;
+    journalClose.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') closeJournal(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [journalOpen, closeJournal]);
+  const planner = (q: string) => navigate('/planner', { state: { query: q } });
+  const submit = (e: FormEvent) => { e.preventDefault(); if (query.trim()) planner(query.trim()); };
+  const select = (q: string) => { setQuery(q); input.current?.focus(); document.getElementById('trip-planner')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' }); };
+  return <div className="explorer-page"><header className="explorer-hero"><div className="explorer-hero__copy"><span className="eyebrow">Curated by Intelligence</span><h1>Visions of<br /><em>Escape</em></h1></div></header><section className="filter-strip" aria-label="Destination filters"><span className="filter-strip__label">Filter By</span>{(Object.keys(options) as FilterKey[]).map(k => <div className="filter-control" key={k}><button className={`filter-chip ${filters[k] ? 'is-selected' : ''}`} type="button" aria-expanded={active === k} onClick={() => setActive(active === k ? null : k)}>{filters[k] || k[0].toUpperCase() + k.slice(1)} <ChevronDown size={15} /></button>{active === k && <div className="filter-menu">{options[k].map(v => <button type="button" key={v} onClick={() => { setFilters({ ...filters, [k]: v }); setActive(null); }}>{v}</button>)}<button type="button" onClick={() => { setFilters({ ...filters, [k]: '' }); setActive(null); }}>Clear</button></div>}</div>)}</section><div className="explorer-content"><section className="editorial-grid"><button className="destination-card" type="button" onClick={() => select('A restorative Amalfi Coast escape with sun-drenched terraces and slow days by the sea')}><span className="destination-card__image"><img src={amalfi} alt="Amalfi Coast villages glowing above the Mediterranean at dusk" /></span><span className="destination-card__hover">Explore Vision <ArrowRight size={16} /></span><span className="destination-card__details"><span><strong>Amalfi Coast</strong><small>The Vertical Village</small></span><em>Coastal Retreat</em></span></button><aside className="curator-note"><i /><h2>Curator&apos;s Note</h2><p>Discover the gravity-defying architecture and sun-drenched terraces of Italy&apos;s most iconic coastline. An interplay of light, sea, and enduring stone.</p><button type="button" className="journal-link" onClick={openJournal}>Read Journal <ArrowRight size={16} /></button></aside><p className="bhutan-intro">Ascend to a realm where time moves at the pace of monastic chants. A sanctuary of spiritual wealth and untouched alpine grandeur.</p><button className="destination-card destination-card--bhutan" type="button" onClick={() => select('A contemplative Bhutan journey to Paro Taktsang, with monastic calm and untouched alpine grandeur')}><span className="destination-card__image"><img src={bhutan} alt="Paro Taktsang monastery emerging from mist in Bhutan" /></span><span className="destination-card__hover">Explore Vision <ArrowRight size={16} /></span><span className="destination-card__details"><span><strong>Bhutan</strong><small>The Last Shangri-La</small></span><em>Alpine Sanctuary</em></span></button></section><section id="trip-planner" className="trip-planner-prompt"><span className="eyebrow">Begin your own passage</span><h2>Where will your curiosity<br /><em>take you?</em></h2><form onSubmit={submit}><label htmlFor="trip-query">Describe the trip you want to plan</label><div><input ref={input} id="trip-query" aria-label="Describe the trip you want to plan" value={query} onChange={e => setQuery(e.target.value)} placeholder="Tell us what you are drawn to..." /><button type="submit" disabled={!query.trim()}>Plan Trip <ArrowRight size={17} /></button></div></form></section></div>{journalOpen && <div className="journal-dialog-backdrop" onClick={closeJournal}><article className="journal-dialog" role="dialog" aria-modal="true" aria-labelledby="journal-title" onClick={e => e.stopPropagation()}><button ref={journalClose} type="button" className="close" onClick={closeJournal} aria-label="Close journal">×</button><span className="eyebrow">The L’ÉVASION journal</span><h2 id="journal-title">The Vertical Village</h2><p>Discover the gravity-defying architecture and sun-drenched terraces of Italy’s most iconic coastline. An interplay of light, sea, and enduring stone, curated for a slower kind of arrival.</p></article></div>}<button className="luminous-filter" type="button" onClick={() => setPanel(true)}><SlidersHorizontal size={18} /><span>Luminous Filter</span></button>{panel && <div className="filter-dialog-backdrop" onClick={() => setPanel(false)}><section className="filter-dialog" role="dialog" aria-modal="true" aria-labelledby="filter-title" onClick={e => e.stopPropagation()}><button type="button" className="close" onClick={() => setPanel(false)} aria-label="Close filters">×</button><span className="eyebrow">Refine the horizon</span><h2 id="filter-title">Luminous Filter</h2>{(Object.keys(options) as FilterKey[]).map(k => <label key={k}>{k}<select value={filters[k]} onChange={e => setFilters({ ...filters, [k]: e.target.value })}><option value="">Any</option>{options[k].map(v => <option key={v}>{v}</option>)}</select></label>)}<button type="button" onClick={() => setFilters({ climate: '', aesthetic: '', activity: '' })}>Clear all</button><button type="button" onClick={() => setPanel(false)}>Apply filters</button></section></div>}</div>;
 }

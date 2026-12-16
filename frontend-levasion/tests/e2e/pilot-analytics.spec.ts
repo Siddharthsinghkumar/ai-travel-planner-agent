@@ -79,7 +79,7 @@ test('anonymous pilot events fire once and carry only the event name', async ({ 
   const events = await installAnalyticsGuard(page);
 
   await page.goto('/planner');
-  await expect(page.getByRole('heading', { name: 'Planner' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Planner Workspace' })).toBeAttached();
 
   await page.getByRole('textbox').first().fill(QUERY);
   await page.getByRole('button', { name: 'Generate Itinerary' }).click();

@@ -230,12 +230,12 @@ export default function FlightResults({ plan, query }: Props) {
   }
 
   if (!flights.length) {
-    return <section className="mx-auto max-w-5xl px-6 py-10"><h2 className="text-2xl text-amber-200">Flight options</h2><p className="mt-3 text-zinc-400">No flight results are available for this search.</p></section>;
+    return <section className="flight-results flight-results--empty"><h2>Flight options</h2><p>No flight results are available for this search.</p></section>;
   }
 
   return (
-    <section className="mx-auto max-w-5xl px-6 py-10" aria-labelledby="flight-results-title">
-      <div className="mb-6"><p className="text-xs uppercase tracking-[0.25em] text-amber-400">Your itinerary</p><h2 id="flight-results-title" className="mt-2 text-3xl font-light">Flight options</h2><p className="mt-2 text-sm text-zinc-400">Review the returned flight details. Any fare shown is from search results and can change.</p></div>
+    <section className="flight-results" aria-labelledby="flight-results-title">
+      <div className="flight-results__heading"><p>Your itinerary</p><h2 id="flight-results-title">Flight options</h2><span>Review the returned flight details. Any fare shown is from search results and can change.</span></div>
       {hasConfiguredAuthToken() && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-3">
           <p className="text-sm text-zinc-300">Pilot invite is active for this browser.</p>
@@ -253,7 +253,7 @@ export default function FlightResults({ plan, query }: Props) {
           const stopText = hasStopCount ? Number(flight.stops) === 0 ? "Nonstop" : `${flight.stops} stop(s)` : "";
           const details = [flight.duration_min > 0 ? `${flight.duration_min} min` : "", stopText, flight.date || ""].filter(Boolean);
           return (
-            <article data-testid="flight-result" key={key} aria-busy={savedState?.loading || undefined} className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-5 shadow-lg shadow-black/20">
+            <article data-testid="flight-result" key={key} aria-busy={savedState?.loading || undefined} className="flight-results__card">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div><p className="text-xs uppercase tracking-widest text-amber-400">Option {index + 1}</p><h3 className="mt-1 text-xl font-medium">{flight.airline} <span className="text-zinc-400">{flight.flight_no}</span></h3><p className="mt-2 text-zinc-200">{flight.departure_time} <span className="px-2 text-zinc-500">→</span> {flight.arrival_time}</p>{details.length > 0 && <p className="mt-1 text-sm text-zinc-400">{details.join(" · ")}</p>}</div>
                 <div className="text-right"><p className="text-xl text-amber-200">{priceText(flight)}</p><p className="mt-1 text-xs text-zinc-500">Returned fare</p></div>
@@ -263,7 +263,7 @@ export default function FlightResults({ plan, query }: Props) {
                 {!provider && <button data-testid="resolve-provider" type="button" disabled={savedState?.loading} onClick={() => void resolveProvider(flight)} className="rounded-full bg-amber-400 px-5 py-2.5 text-sm font-semibold text-black transition hover:bg-amber-300 disabled:cursor-wait disabled:opacity-60">{savedState?.loading ? "Checking provider…" : "Find provider link"}</button>}
                 {provider && <a data-testid="provider-link" href={provider.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${provider.provider || "provider"} booking link (opens in a new tab)`} onClick={() => recordPilotEvent("provider_open")} className="rounded-full border border-amber-300 px-5 py-2.5 text-sm text-amber-200 hover:bg-amber-300/10">Open {provider.provider || "provider"}</a>}
               </div>
-              {message && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm text-zinc-300">{message}</p>}
+              {message && <p role="status" aria-live="polite" aria-atomic="true" className="mt-3 text-sm text-zinc-300 flight-results__status">{message}</p>}
               {authPromptKey === key && (
                 <form data-testid="invite-form" className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); saveInvite(flight); }}>
                   <div className="flex flex-col gap-1">

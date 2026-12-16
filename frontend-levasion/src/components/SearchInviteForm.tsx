@@ -15,7 +15,7 @@ export default function SearchInviteForm({ status, onRetry }: SearchInviteFormPr
     onRetry();
   };
   return (
-    <section aria-labelledby="search-invite-heading" className="bg-zinc-900 border border-amber-700/60 text-amber-100 p-4 rounded-xl space-y-3">
+    <section aria-labelledby="search-invite-heading" className="planner-invite">
       <h3 id="search-invite-heading" className="font-medium">Pilot invite required</h3>
       <p className="text-sm text-amber-200/80">
         {status === "invalid" ? "That invite was invalid or expired. Enter a replacement to retry this search." : "Enter your pilot invite to search."}
