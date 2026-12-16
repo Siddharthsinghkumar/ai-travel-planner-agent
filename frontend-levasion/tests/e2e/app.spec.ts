@@ -187,7 +187,7 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
       result_status: 'success',
     });
 
-    await page.goto('/');
+    await page.goto('/#explore');
     await page.getByRole('textbox').first().fill(INITIAL_QUERY);
     await page.getByText('Plan Trip', { exact: true }).click();
     await expect(page).toHaveURL(/\/planner$/);
@@ -418,7 +418,7 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
   });
 
   test('loads Tailwind runtime utilities for the entry layout', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/#explore');
     const shell = page.locator('main').first();
     await expect(shell).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Visions of Escape' })).toBeVisible();
@@ -441,8 +441,10 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
   test('keeps the Explore controls usable at 320px and 390px widths', async ({ page }) => {
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      await page.goto('/');
-      const plannerLink = page.getByRole('link', { name: 'Planner' });
+      await page.goto('/#explore');
+      const mobileMenu = page.getByRole('button', { name: 'Open navigation menu' });
+      if (await mobileMenu.isVisible()) await mobileMenu.click();
+      const plannerLink = page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Planner' });
       const input = page.getByRole('textbox', { name: 'Describe the trip you want to plan' });
       const planButton = page.getByRole('button', { name: 'Plan Trip' });
       await expect(plannerLink).toBeVisible();

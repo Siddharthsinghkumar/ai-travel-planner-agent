@@ -110,8 +110,8 @@ test.describe('stream lifecycle resilience', () => {
     await page.goto('/planner');
     await page.getByRole('textbox').first().fill(QUERY);
     await page.getByRole('button', { name: 'Generate Itinerary' }).click();
-    await page.getByRole('link', { name: 'Explore' }).click();
-    await expect(page).toHaveURL(/\/$/);
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Explore' }).click();
+    await expect(page).toHaveURL(/\/#explore$/);
     await expect(page.getByRole('heading', { name: 'Visions of Escape' })).toBeVisible();
     expect(asks).toHaveLength(1);
   });

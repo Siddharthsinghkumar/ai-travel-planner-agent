@@ -7,7 +7,7 @@ test.describe('atelier page interactions', () => {
       if (request.url().includes('/ask')) planningRequests.push(request.url());
     });
 
-    await page.goto('/');
+    await page.goto('/#explore');
     await page.getByRole('button', { name: /^Climate/ }).click();
     await page.getByRole('button', { name: 'Warm', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Warm/ })).toHaveAttribute('aria-expanded', 'false');
@@ -42,7 +42,7 @@ test.describe('atelier page interactions', () => {
   });
 
   test('Journal opens, closes, and reopens from Explore and Profile footer', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/#explore');
     await page.getByRole('link', { name: 'Journal' }).click();
     await expect(page.getByRole('dialog', { name: 'The Vertical Village' })).toBeVisible();
     await page.getByRole('button', { name: 'Close journal' }).click();

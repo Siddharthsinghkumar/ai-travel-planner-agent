@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { BrowserRouter, Routes, Route, Link, Navigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Explore from './pages/Explore';
+import Journey from './pages/Journey';
 import Planner from './pages/Planner';
 import Profile from './pages/Profile';
 import Checkout from './pages/Checkout';
@@ -8,11 +9,91 @@ import { recordPilotEvent } from './lib/pilotAnalytics';
 import { clearConfiguredAuthToken, setConfiguredAuthToken } from './lib/api';
 import PilotTransparency from './components/PilotTransparency';
 import './index.css';
-function App() {
-  const openPilotInfo = () => { (document.querySelector('.pilot-transparency__toggle') as HTMLButtonElement | null)?.click(); };
-  const [loginOpen, setLoginOpen] = useState(false); const [invite, setInvite] = useState('');
-  useEffect(() => { recordPilotEvent('visit'); }, []);
-  const saveInvite = () => { if (setConfiguredAuthToken(invite)) { setInvite(''); setLoginOpen(false); } };
-  return <BrowserRouter><div className="app-shell"><header className="site-header"><Link to="/" className="brand">L&apos;ÉVASION</Link><nav><Link to="/" className="active">Explore</Link><Link to="/planner">Planner</Link><Link to="/profile">Itineraries</Link></nav><button className="login-link" type="button" onClick={() => setLoginOpen(true)}>Log In</button></header><main><Routes><Route path="/" element={<Explore />} /><Route path="/planner" element={<Planner />} /><Route path="/profile" element={<Profile />} /><Route path="/checkout" element={<Checkout />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></main><footer className="site-footer"><strong>L&apos;ÉVASION</strong><div><button type="button" onClick={openPilotInfo}>Privacy &amp; help</button><Link to="/#journal">Journal</Link></div><small>© 2024 L&apos;ÉVASION DIGITAL CONCIERGE.</small></footer><PilotTransparency />{loginOpen && <div className="login-backdrop" onClick={() => setLoginOpen(false)}><section className="login-dialog" role="dialog" aria-modal="true" aria-labelledby="login-title" onClick={e => e.stopPropagation()}><button type="button" className="login-close" onClick={() => setLoginOpen(false)} aria-label="Close">×</button><span className="eyebrow">Private access</span><h2 id="login-title">Enter your invitation</h2><p>This pilot uses an invite code, validated only when you search for a journey. No account or payment details are created here.</p><input aria-label="Invitation code" value={invite} onChange={e => setInvite(e.target.value)} placeholder="Invitation code" /><button type="button" onClick={saveInvite} disabled={!invite.trim()}>Validate invite</button><button type="button" className="clear-invite" onClick={() => { clearConfiguredAuthToken(); setInvite(''); }}>Clear saved invite</button></section></div>}</div></BrowserRouter>;
+
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function useDialogKeyboard(open: boolean, dialogRef: RefObject<HTMLElement | null>, onClose: () => void, returnRef?: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const returnElement = returnRef?.current;
+    const dialog = dialogRef.current;
+    const focusFirst = () => {
+      const first = dialog?.querySelector<HTMLElement>(FOCUSABLE);
+      (first || dialog)?.focus();
+    };
+    const frame = window.requestAnimationFrame(focusFirst);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
+      if (event.key !== 'Tab' || !dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (!focusable.length) return;
+      const first = focusable[0]; const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', onKeyDown);
+      window.requestAnimationFrame(() => (returnElement || previous)?.focus());
+    };
+  }, [dialogRef, onClose, open, returnRef]);
 }
+
+function HomeRoute() {
+  const { hash } = useLocation();
+  return hash === '#explore' || hash === '#journal' ? <Explore /> : <Journey />;
+}
+
+function TermsDialog({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => onClose(), [onClose]);
+  useDialogKeyboard(true, dialogRef, close, closeRef);
+  return <div className="site-dialog-backdrop" onClick={onClose}><section ref={dialogRef} className="site-dialog" role="dialog" aria-modal="true" aria-labelledby="terms-title" aria-describedby="terms-description" tabIndex={-1} onClick={(event) => event.stopPropagation()}><button ref={closeRef} type="button" className="site-dialog__close" onClick={onClose} aria-label="Close pilot terms">×</button><span className="eyebrow">L’ÉVASION pilot</span><h2 id="terms-title">Pilot terms of service</h2><p id="terms-description">This is a free exploratory pilot, not a booking service. We do not sell tickets, guarantee availability or prices, or create an account or payment record here.</p><p>Searches may use a real flight provider and local or cloud AI configured for the pilot. Review the provider’s own terms, fare rules, privacy notice, and final purchase page before acting. Do not enter passport, payment, contact, or other sensitive details in a trip request.</p><button type="button" className="site-dialog__action" onClick={onClose}>I understand</button></section></div>;
+}
+
+function SiteFooter({ onTerms, openPilotInfo }: { onTerms: () => void; openPilotInfo: () => void }) {
+  return <footer className="site-footer"><div className="site-footer__intro"><strong>L’ÉVASION</strong><p>The World’s Most Refined Digital Travel Atelier.</p></div><div className="site-footer__column"><h2>Concierge</h2><Link to="/#explore">Explore</Link><Link to="/planner">Planner</Link><Link to="/profile">Itineraries</Link></div><div className="site-footer__column"><h2>Connect</h2><Link to="/#journal">Journal</Link><button type="button" onClick={openPilotInfo}>Privacy Policy &amp; pilot help</button><button type="button" onClick={onTerms}>Terms of Service</button></div><div className="site-footer__column"><h2>Membership</h2><Link to="/profile">Member Access</Link><p className="site-footer__note">A small, invitation-only learning pilot.</p></div><div className="site-footer__bottom"><small>© 2026 L’ÉVASION DIGITAL CONCIERGE.</small><span className="site-footer__marks" aria-hidden="true"><span>◇</span><span>◌</span><span>✦</span></span></div></footer>;
+}
+
+function SiteFrame() {
+  const location = useLocation();
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [termsOpen, setTermsOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [invite, setInvite] = useState('');
+  const loginTrigger = useRef<HTMLButtonElement>(null);
+  const loginDialog = useRef<HTMLElement>(null);
+  const mobileMenuTrigger = useRef<HTMLButtonElement>(null);
+  const closeLogin = useCallback(() => setLoginOpen(false), []);
+  useDialogKeyboard(loginOpen, loginDialog, closeLogin, loginTrigger);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setMobileMenuOpen(false);
+      window.requestAnimationFrame(() => mobileMenuTrigger.current?.focus());
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
+  useEffect(() => { recordPilotEvent('visit'); }, []);
+  useEffect(() => {
+    document.title = location.pathname === '/' && location.hash === '#explore' ? 'L’ÉVASION | Visions of Escape' : location.pathname === '/' && location.hash === '#journal' ? 'L’ÉVASION | Journal' : 'L’ÉVASION | Digital Concierge';
+  }, [location.hash, location.pathname]);
+
+  const openPilotInfo = () => { (document.querySelector('.pilot-transparency__toggle') as HTMLButtonElement | null)?.click(); };
+  const saveInvite = () => { if (setConfiguredAuthToken(invite)) { setInvite(''); setLoginOpen(false); } };
+  const home = location.pathname === '/';
+  const exploreActive = home;
+
+  return <div className="app-shell"><a className="skip-link" href="#main-content">Skip to content</a><header className="site-header"><Link to="/" className="brand" aria-label="L’ÉVASION digital concierge home" onClick={() => setMobileMenuOpen(false)}>L’ÉVASION</Link><nav id="primary-navigation" className={mobileMenuOpen ? 'is-open' : undefined} aria-label="Primary navigation"><Link to="/#explore" className={exploreActive ? 'active' : undefined} onClick={() => setMobileMenuOpen(false)}>Explore</Link><Link to="/planner" onClick={() => setMobileMenuOpen(false)}>Planner</Link><Link to="/profile" onClick={() => setMobileMenuOpen(false)}>Itineraries</Link></nav><div className="site-header__actions"><button ref={loginTrigger} className="login-link" type="button" onClick={() => setLoginOpen(true)}>Log In</button><Link className="member-link" to="/profile" onClick={() => setMobileMenuOpen(false)}>Member Access</Link><button ref={mobileMenuTrigger} className="mobile-menu-toggle" type="button" aria-expanded={mobileMenuOpen} aria-controls="primary-navigation" aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'} onClick={() => setMobileMenuOpen((open) => !open)}><span aria-hidden="true">{mobileMenuOpen ? '×' : 'Menu'}</span></button></div></header><main id="main-content"><Routes><Route path="/" element={<HomeRoute />} /><Route path="/planner" element={<Planner />} /><Route path="/profile" element={<Profile />} /><Route path="/checkout" element={<Checkout />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></main><SiteFooter onTerms={() => setTermsOpen(true)} openPilotInfo={openPilotInfo} /><PilotTransparency />{loginOpen && <div className="site-dialog-backdrop" onClick={closeLogin}><section ref={loginDialog} className="site-dialog login-dialog" role="dialog" aria-modal="true" aria-labelledby="login-title" aria-describedby="login-description" tabIndex={-1} onClick={(event) => event.stopPropagation()}><button type="button" className="site-dialog__close" onClick={closeLogin} aria-label="Close login">×</button><span className="eyebrow">Private access</span><h2 id="login-title">Enter your invitation</h2><p id="login-description">This pilot uses an invite code, validated only when you search for a journey. No account or payment details are created here.</p><label htmlFor="invite-code">Invitation code</label><input id="invite-code" name="invite-code" type="password" autoComplete="one-time-code" value={invite} onChange={(event) => setInvite(event.target.value)} placeholder="Invitation code" /><button type="button" className="site-dialog__action" onClick={saveInvite} disabled={!invite.trim()}>Validate invite</button><button type="button" className="site-dialog__secondary" onClick={() => { clearConfiguredAuthToken(); setInvite(''); }}>Clear saved invite</button></section></div>}{termsOpen && <TermsDialog onClose={() => setTermsOpen(false)} />}</div>;
+}
+
+function App() { return <BrowserRouter><SiteFrame /></BrowserRouter>; }
 export default App;
