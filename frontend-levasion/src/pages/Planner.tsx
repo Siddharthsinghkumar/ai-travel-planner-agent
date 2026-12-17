@@ -89,7 +89,7 @@ export default function Planner() {
           </div>
         </form>
         
-        {error && (
+        {error && !inviteStatus && (
           <div role="alert" className="planner-atelier__alert">
             {error}
           </div>

@@ -84,7 +84,18 @@ function SiteFrame() {
 
   useEffect(() => { recordPilotEvent('visit'); }, []);
   useEffect(() => {
-    document.title = location.pathname === '/' && location.hash === '#explore' ? 'L’ÉVASION | Visions of Escape' : location.pathname === '/' && location.hash === '#journal' ? 'L’ÉVASION | Journal' : 'L’ÉVASION | Digital Concierge';
+    const title = location.pathname === '/' && location.hash === '#explore'
+      ? 'L’ÉVASION | Visions of Escape'
+      : location.pathname === '/' && location.hash === '#journal'
+        ? 'L’ÉVASION | Journal'
+        : location.pathname === '/planner'
+          ? 'L’ÉVASION | Planner'
+          : location.pathname === '/profile'
+            ? 'L’ÉVASION | Member Atelier'
+            : location.pathname === '/checkout'
+              ? 'L’ÉVASION | Checkout Preview'
+              : 'L’ÉVASION | Digital Concierge';
+    document.title = title;
   }, [location.hash, location.pathname]);
 
   const openPilotInfo = () => { (document.querySelector('.pilot-transparency__toggle') as HTMLButtonElement | null)?.click(); };

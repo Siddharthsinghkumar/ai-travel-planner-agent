@@ -489,8 +489,8 @@
   .private-corridor__stream-copy { flex: 1 1 calc(100% - 64px); padding-top: 5px; font-size: 16px; }
   .private-corridor__dots { margin-left: 60px; margin-top: -5px; }
   .private-corridor__card-heading { align-items: flex-start; flex-direction: column; margin-bottom: 28px; }
-  .private-corridor__route { gap: 10px; }
-  .private-corridor__airport strong { font-size: 34px; }
+  .private-corridor__route { grid-template-columns: minmax(0, 1fr) minmax(58px, 1.1fr) minmax(0, 1fr); gap: 6px; }
+  .private-corridor__airport strong { font-size: clamp(28px, 9vw, 34px); }
   .private-corridor__route-line small { font-size: 9px; letter-spacing: 0.04em; white-space: normal; }
   .private-corridor__fare { align-items: flex-start; flex-direction: column; gap: 5px; text-align: left; }
   .private-corridor__fare strong { font-size: 28px; }
