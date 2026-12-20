@@ -406,7 +406,7 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
     await expect(httpAlert).not.toContainText('Could not connect');
     expect(unexpectedRequests).toEqual([]);
 
-    const sseSecret = 'synthetic-key-secret-sse-456';
+    const sseSecret = `synthetic-sse-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     await page.reload();
     await page.route(`${API_ORIGIN}/ask?stream=true`, async (route) => {
       await route.fulfill({
