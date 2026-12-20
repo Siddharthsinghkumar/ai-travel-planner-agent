@@ -115,6 +115,14 @@ ENV_PATTERNS = {
     "weather": re.compile(r"WEATHER_KEY_(\d+)")
 }
 
+# Render and other secret managers commonly expose a single credential under
+# the provider's conventional unnumbered name. Numbered names remain
+# authoritative when present; these aliases are only a compatibility fallback.
+UNNUMBERED_KEY_ALIASES = {
+    "serpapi": ("SERPAPI_API_KEY",),
+    "openai": ("OPENAI_API_KEY",),
+}
+
 def _now():
     """Return current UTC datetime (aware)."""
     return datetime.now(UTC)
@@ -601,15 +609,24 @@ class APIKeyManager:
                     {"index": idx, "value": val, "name": env_name}
                     for idx, val, env_name in indexed
                 ]
-                if service == "serpapi":
-                    for row in service_entries:
-                        try:
-                            row_idx = int(row.get("index") or 0)
-                        except Exception:
-                            row_idx = 0
-                        if row_idx in serpapi_reset_days:
-                            row["default_reset_day"] = int(serpapi_reset_days[row_idx])
-                services[service] = service_entries
+            else:
+                # Compatibility with single-secret deployment conventions.
+                # Never let an alias override an explicitly numbered pool.
+                service_entries = []
+                for alias in UNNUMBERED_KEY_ALIASES.get(service, ()):
+                    value = merged_env.get(alias)
+                    if value and str(value).strip():
+                        service_entries = [{"index": 1, "value": str(value).strip(), "name": alias}]
+                        break
+            if service == "serpapi":
+                for row in service_entries:
+                    try:
+                        row_idx = int(row.get("index") or 0)
+                    except Exception:
+                        row_idx = 0
+                    if row_idx in serpapi_reset_days:
+                        row["default_reset_day"] = int(serpapi_reset_days[row_idx])
+            services[service] = service_entries
         self._last_env_scan_meta = {
             "config_source": "merged_env",
             "env_file_path": env_path or None,

@@ -14,6 +14,7 @@ Gunicorn and alternate process-manager runtime paths are not supported.
 |---|---|---|
 | `deploy/Caddyfile.example` | Canonical reverse-proxy template | TLS termination + ingress policy for production contract |
 | `scripts/deploy_smoke.sh` | Canonical deployment smoke check | Readiness + health + one `/ask` contract check |
+| `scripts/render_provider_check.sh` | Render pilot rollout gate | Authenticated, no-spend OpenAI/SerpAPI configuration check |
 | `scripts/sqlite_backup.sh` | Canonical SQLite live-backup helper | Uses `VACUUM INTO`; retention pruning |
 | `scripts/check_security_headers.sh` | Canonical HTTPS header verification | Verifies S3 header baseline on real HTTPS endpoint |
 

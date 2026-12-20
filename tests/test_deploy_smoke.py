@@ -18,12 +18,19 @@ class _SmokeHandler(BaseHTTPRequestHandler):
     planner_status = 200
     planner_html = True
     ask_status = 422
+    transient_get_failures = 0
 
     def log_message(self, *_args):
         return
 
     def do_GET(self):  # noqa: N802
         self.__class__.requests.append(("GET", self.path, ""))
+        if self.__class__.transient_get_failures and self.path in {"/health/live", "/health/ready", "/planner"}:
+            self.__class__.transient_get_failures -= 1
+            self.send_response(503)
+            self.end_headers()
+            self.wfile.write(b"warming")
+            return
         status = self.planner_status if self.path == "/planner" else 200 if self.path in {"/health/live", "/health/ready"} else 404
         self.send_response(status)
         if self.path == "/planner" and self.planner_html:
@@ -46,6 +53,7 @@ def _run_smoke(**env_overrides):
     _SmokeHandler.planner_status = env_overrides.pop("planner_status", 200)
     _SmokeHandler.planner_html = env_overrides.pop("planner_html", True)
     _SmokeHandler.ask_status = env_overrides.pop("ask_status", 422)
+    _SmokeHandler.transient_get_failures = env_overrides.pop("transient_get_failures", 0)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _SmokeHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -73,6 +81,14 @@ def test_fixture_mode_accepts_synthetic_search_contract_without_logging_payload(
     assert result.returncode == 0, result.stderr + result.stdout
     assert json.loads(_SmokeHandler.requests[-1][2])["user_query"] == "fixture smoke"
     assert "fixture smoke" not in result.stdout
+
+
+def test_safe_get_probes_retry_transient_warmup_without_retrying_post():
+    result = _run_smoke(transient_get_failures=2)
+    assert result.returncode == 0, result.stderr + result.stdout
+    methods = [method for method, _path, _body in _SmokeHandler.requests]
+    assert methods.count("POST") == 1
+    assert methods.count("GET") == 5
 
 
 def test_bad_spa_route_fails_and_does_not_probe_hidden_diagnostic_route():

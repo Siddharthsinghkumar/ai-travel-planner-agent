@@ -267,7 +267,7 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
     {
       name: 'a structured failure',
       response: { error: 'Synthetic provider unavailable', result_status: 'error', failure_reason: 'provider_unavailable' },
-      visibleMessage: 'Synthetic provider unavailable',
+      visibleMessage: 'flight provider is temporarily unavailable',
       noFlights: false,
     },
     {
@@ -389,6 +389,37 @@ test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
     await expect(alert).not.toContainText('raw internal message');
     await expect(alert).not.toContainText('Traveler allowance reached');
     expect(unexpectedRequests).toEqual([]);
+  });
+
+  test('does not expose secret-like provider configuration errors over HTTP or SSE', async ({ page }) => {
+    const httpSecret = 'db.internal.example bearer synthetic-token-http-123';
+    const { unexpectedRequests } = await installNetworkGuard(page, {}, {
+      askStatus: 503,
+      askPayload: { detail: `Could not connect to ${httpSecret}` },
+    });
+
+    await page.goto('/planner');
+    await submitPlan(page, INITIAL_QUERY);
+    const httpAlert = page.getByRole('alert');
+    await expect(httpAlert).toContainText(/request failed|couldn't complete/i);
+    await expect(httpAlert).not.toContainText(httpSecret);
+    await expect(httpAlert).not.toContainText('Could not connect');
+    expect(unexpectedRequests).toEqual([]);
+
+    const sseSecret = 'synthetic-key-secret-sse-456';
+    await page.reload();
+    await page.route(`${API_ORIGIN}/ask?stream=true`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `data: [ERROR] No keys configured for service: ${sseSecret}\n\n`,
+      });
+    });
+    await submitPlan(page, INITIAL_QUERY);
+    const sseAlert = page.getByRole('alert');
+    await expect(sseAlert).toContainText(/planning service failed|couldn't complete/i);
+    await expect(sseAlert).not.toContainText(sseSecret);
+    await expect(sseAlert).not.toContainText('No keys configured');
   });
 
   test('explains a booking allowance denial without offering a stale provider link', async ({ page }) => {

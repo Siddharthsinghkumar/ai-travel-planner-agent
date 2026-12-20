@@ -115,8 +115,11 @@ def run_preflight(env: Mapping[str, str] | None = None) -> dict[str, object]:
     if wide is not None and traveler is not None and traveler > wide:
         errors.append("PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT cannot exceed pilot-wide limit")
 
-    if not any(key.startswith("SERPAPI_KEY_") and value.strip() for key, value in values.items()):
-        errors.append("at least one SERPAPI_KEY_n is required for the pilot")
+    if not any(
+        (key.startswith("SERPAPI_KEY_") or key == "SERPAPI_API_KEY") and value.strip()
+        for key, value in values.items()
+    ):
+        errors.append("at least one SERPAPI_KEY_n or SERPAPI_API_KEY is required for the pilot")
     if values.get("ENFORCE_SECRET_ENV_VALIDATION", "").strip() != "1":
         errors.append("ENFORCE_SECRET_ENV_VALIDATION must equal 1")
     if values.get("PILOT_ANALYTICS_COOKIE_SECURE", "").strip() != "1":
@@ -152,9 +155,10 @@ def run_preflight(env: Mapping[str, str] | None = None) -> dict[str, object]:
     if mode not in {"ollama_only", "cloud_only", "cloud_first", "ollama_first"}:
         errors.append("LLM_MODE must be ollama_only, cloud_only, cloud_first or ollama_first")
     if mode in {"cloud_only", "cloud_first", "ollama_first"} and not any(
-        key.endswith("_KEY_1") and values.get(key, "").strip() for key in ("OPENAI_KEY_1", "GEMINI_KEY_1", "NIM_KEY_1", "GROQ_KEY_1")
+        values.get(key, "").strip()
+        for key in ("OPENAI_KEY_1", "OPENAI_API_KEY", "GEMINI_KEY_1", "NIM_KEY_1", "GROQ_KEY_1")
     ) and mode != "ollama_first":
-        errors.append("cloud-enabled LLM_MODE requires at least one numbered provider key")
+        errors.append("cloud-enabled LLM_MODE requires at least one numbered provider key or OPENAI_API_KEY")
 
     frontend_dist = values.get("FRONTEND_DIST_DIR", "").strip()
     if not frontend_dist:

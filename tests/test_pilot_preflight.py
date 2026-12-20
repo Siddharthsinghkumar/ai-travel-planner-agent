@@ -44,6 +44,18 @@ def test_valid_synthetic_config_passes_without_external_calls(env):
     assert result["external_evidence"]
 
 
+def test_render_aliases_pass_provider_preflight(env):
+    env.pop("SERPAPI_KEY_1")
+    env["SERPAPI_API_KEY"] = "synthetic-serpapi-alias"
+    env["OPENAI_API_KEY"] = "synthetic-openai-alias"
+    env["LLM_MODE"] = "cloud_only"
+
+    result = run_preflight(env)
+
+    assert result["ok"] is True
+    assert result["errors"] == []
+
+
 def test_missing_and_unsafe_config_fails_without_leaking_values(env):
     env.update(
         DATABASE_URL="sqlite:///secret.db",

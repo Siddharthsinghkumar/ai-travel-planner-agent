@@ -146,6 +146,33 @@ def test_parse_env_keys_reads_runtime_env_when_dotenv_missing(monkeypatch):
     assert parsed["gemini"] == ["runtime-gemini"]
 
 
+def test_parse_env_keys_accepts_render_aliases_without_overriding_numbered_keys(monkeypatch):
+    km = APIKeyManager()
+    names = (
+        "OPENAI_API_KEY",
+        "OPENAI_KEY_1",
+        "SERPAPI_API_KEY",
+        "SERPAPI_KEY_1",
+    )
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(key_manager_module, "find_dotenv", lambda **_kwargs: "")
+
+    monkeypatch.setenv("OPENAI_API_KEY", "render-openai")
+    monkeypatch.setenv("SERPAPI_API_KEY", "render-serpapi")
+    parsed = km._parse_env_key_records()
+
+    assert parsed["openai"] == [{"index": 1, "value": "render-openai", "name": "OPENAI_API_KEY"}]
+    assert parsed["serpapi"] == [{"index": 1, "value": "render-serpapi", "name": "SERPAPI_API_KEY"}]
+
+    monkeypatch.setenv("OPENAI_KEY_1", "numbered-openai")
+    monkeypatch.setenv("SERPAPI_KEY_1", "numbered-serpapi")
+    parsed = km._parse_env_key_records()
+
+    assert parsed["openai"] == [{"index": 1, "value": "numbered-openai", "name": "OPENAI_KEY_1"}]
+    assert parsed["serpapi"] == [{"index": 1, "value": "numbered-serpapi", "name": "SERPAPI_KEY_1"}]
+
+
 @pytest.mark.asyncio
 async def test_clear_exhausted_is_non_deadlocking_and_persists_snapshot(monkeypatch):
     km = APIKeyManager()

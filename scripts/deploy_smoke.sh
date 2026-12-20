@@ -33,17 +33,25 @@ if [[ "${SMOKE_MODE}" == "provider" ]]; then
   SMOKE_ORIGIN="${SMOKE_ORIGIN^^}"
   SMOKE_DESTINATION="${SMOKE_DESTINATION^^}"
 fi
-CURL_COMMON=(-sS --connect-timeout 5 --max-time 30)
+# Ignore user .curlrc so local curl defaults cannot enable redirects or change
+# the bounded retry/smoke policy.
+CURL_COMMON=(-q -sS --connect-timeout 5 --max-time 30)
 if [[ "${INSECURE_TLS}" == "1" ]]; then CURL_COMMON+=(-k); fi
+# Render's free web services can briefly return a connection timeout/502 while
+# waking. Retry only idempotent GET probes; POSTs (including provider mode) must
+# remain single-shot so a smoke check cannot duplicate paid work.
+CURL_GET_COMMON=("${CURL_COMMON[@]}" --retry 3 --retry-delay 2 --retry-max-time 20 --retry-all-errors)
 tmpdir="$(mktemp -d /tmp/deploy_smoke.XXXXXX)"
 trap 'rm -rf "$tmpdir"' EXIT
 
 request() {
   local method="$1" path="$2" out_file="$3" body_file="${4:-}"
+  local -a curl_args=("${CURL_COMMON[@]}")
+  if [[ "${method}" == "GET" ]]; then curl_args=("${CURL_GET_COMMON[@]}"); fi
   if [[ -n "${body_file}" ]]; then
-    curl "${CURL_COMMON[@]}" -X "${method}" -H "Content-Type: application/json" --data @"${body_file}" -o "${out_file}" -w "%{http_code}" "${BASE_URL}${path}"
+    curl "${curl_args[@]}" -X "${method}" -H "Content-Type: application/json" --data @"${body_file}" -o "${out_file}" -w "%{http_code}" "${BASE_URL}${path}"
   else
-    curl "${CURL_COMMON[@]}" -X "${method}" -o "${out_file}" -w "%{http_code}" "${BASE_URL}${path}"
+    curl "${curl_args[@]}" -X "${method}" -o "${out_file}" -w "%{http_code}" "${BASE_URL}${path}"
   fi
 }
 check_status() {
@@ -57,7 +65,7 @@ check_status() {
 }
 check_planner() {
   local headers="${tmpdir}/planner.headers" body="${tmpdir}/planner.body" code
-  curl "${CURL_COMMON[@]}" -D "${headers}" -o "${body}" -w "%{http_code}" "${BASE_URL}/planner" >"${tmpdir}/planner.code" || true
+  curl "${CURL_GET_COMMON[@]}" -D "${headers}" -o "${body}" -w "%{http_code}" "${BASE_URL}/planner" >"${tmpdir}/planner.code" || true
   code="$(cat "${tmpdir}/planner.code")"
   if [[ "${code}" != "200" ]] || ! grep -Eiq '^content-type:[[:space:]]*text/html([;[:space:]]|$)' "${headers}" || ! grep -Eiq '<!doctype[[:space:]]+html|<html([[:space:]>])' "${body}"; then
     echo "ERROR: SPA /planner did not return an HTML document (HTTP ${code:-no-response})."; return 1

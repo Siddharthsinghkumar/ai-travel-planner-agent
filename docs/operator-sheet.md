@@ -158,6 +158,33 @@ Quick triage sequence:
 4. `/health/keys`
 5. `/metrics` (if persistent errors/latency)
 
+### Render pilot provider gate (no-spend, operator-authenticated)
+
+Before calling the live `/ask` provider path, run the repository's keyless
+diagnostic check with an operator token. It reads only the protected,
+sanitized `/llm/options` and `/health/keys` endpoints; it does not call OpenAI,
+SerpAPI, or any other external provider and never prints token/key values:
+
+```bash
+ADMIN_TOKEN_VALUE='<operator token>' \
+  BASE_URL='https://llm-travel-agent-pilot.onrender.com' \
+  scripts/render_provider_check.sh
+```
+
+Run this against the direct Render service origin. The checked-in Caddy and
+Cloudflare-tunnel ingress intentionally deny these diagnostic paths before
+proxying; they are not valid targets for this checker.
+
+A pass requires `OpenAI: configured=true usable=true cloud_usable=true` and at
+least one `SerpAPI: active_key_slots` value. The check explicitly does not
+prove remaining SerpAPI quota or billing; those require owner/provider
+evidence. If OpenAI is unusable, add/repair the dashboard-injected numbered
+key pool (`OPENAI_KEY_1+`) before using the `cloud_only` pilot. If no SerpAPI
+slot is active, add/repair `SERPAPI_KEY_1+`. Numbered keys are preferred; when
+no numbered key exists, the key manager accepts the compatibility aliases
+`OPENAI_API_KEY` and `SERPAPI_API_KEY` as fallbacks. These aliases remain
+non-canonical and should not override a numbered pool.
+
 ## 6) Async-Job / Jobs / Topology
 
 Current contract:

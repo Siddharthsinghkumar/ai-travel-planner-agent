@@ -18,6 +18,7 @@ function parseFrame(frame: string): ParsedFrame {
 }
 
 function errorMessage(value: unknown, fallback: string): string {
+  if (typeof value === "string" && value.trim()) return value.trim();
   if (value && typeof value === "object") {
     const body = value as Record<string, unknown>;
     if (body.detail && typeof body.detail === "object") return errorMessage(body.detail, fallback);
@@ -26,6 +27,39 @@ function errorMessage(value: unknown, fallback: string): string {
     }
   }
   return value instanceof Error && value.message ? value.message : fallback;
+}
+
+function userSafeFailureMessage(value: unknown, fallback: string): string {
+  const message = errorMessage(value, fallback);
+  const publicMessages = new Set([
+    "Request stopped before completion.",
+    "The planning service did not return a stream.",
+    "The planning service failed.",
+    "The planning stream ended before a final result arrived.",
+    "The planning service returned an unreadable result.",
+    "The planning service stopped responding. Please try again.",
+    "We couldn't complete your plan. Please try again.",
+    "We couldn't complete this search. Please try again.",
+    "The flight provider could not complete this search.",
+    "The flight provider is temporarily unavailable. Please try again shortly.",
+    "provider temporarily unavailable",
+  ]);
+  const publicPrefixes = [
+    "Searches are temporarily paused because this pilot has reached its monthly allowance.",
+    "Your search allowance is temporarily used up.",
+  ];
+  return publicMessages.has(message) || publicPrefixes.some((prefix) => message.startsWith(prefix)) ? message : fallback;
+}
+
+function planFailureMessage(plan: TripPlan): string {
+  const reason = String(plan.failure_reason || "").toLowerCase();
+  if (["provider_unavailable", "provider_failure", "upstream_provider", "upstream_timeout", "upstream_unavailable"].includes(reason)) {
+    return "The flight provider is temporarily unavailable. Please try again shortly.";
+  }
+  if (["planner_error", "stream_contract_violation", "invalid_request_payload"].includes(reason)) {
+    return "We couldn't complete this search. Please try again.";
+  }
+  return userSafeFailureMessage(plan.error || plan.warning || plan.degradation?.message, "The flight provider could not complete this search.");
 }
 
 export function useStreamingPlan() {
@@ -151,14 +185,14 @@ export function useStreamingPlan() {
         if (data.startsWith("[ERROR]")) {
           // Allow the following DONE_JSON frame to provide the structured allowance
           // reset time; the text itself contains implementation details.
-          pendingStreamError = data.slice(7).trim() || "The planning service failed.";
+          pendingStreamError = userSafeFailureMessage(data.slice(7).trim(), "The planning service failed.");
           return;
         }
         if (event === "error") {
           let parsed: unknown = data;
           try { parsed = JSON.parse(data); } catch { /* Plain text error is also supported. */ }
           const friendly = pilotAllowanceMessage(parsed, responseRetryAfter);
-          throw new Error(friendly || errorMessage(parsed, "The planning service failed."));
+          throw new Error(friendly || userSafeFailureMessage(parsed, "The planning service failed."));
         }
         const markerIndex = data.indexOf(DONE_MARKER);
         if (markerIndex >= 0) {
@@ -172,9 +206,9 @@ export function useStreamingPlan() {
           structuredStreamError = plan;
           const friendlyAllowance = pilotAllowanceMessage(plan, responseRetryAfter);
           if (friendlyAllowance) throw new Error(friendlyAllowance);
-          if (plan.error) throw new Error(plan.error);
+          if (plan.error) throw new Error(planFailureMessage(plan));
           if (plan.result_status === "error" && plan.failure_reason !== "no_flights") {
-            throw new Error(plan.warning || plan.degradation?.message || "The flight provider could not complete this search.");
+            throw new Error(planFailureMessage(plan));
           }
           finalReceived = true;
           setFinalJson(plan);
@@ -220,7 +254,7 @@ export function useStreamingPlan() {
           structuredStreamError || (pendingStreamError ? { error: pendingStreamError } : cause),
           responseRetryAfter,
         );
-        setError(friendlyAllowance || errorMessage(cause, pendingStreamError || "We couldn't complete your plan. Please try again."));
+        setError(friendlyAllowance || userSafeFailureMessage(cause, pendingStreamError || "We couldn't complete your plan. Please try again."));
       }
       setFinalJson(null);
     } finally {
