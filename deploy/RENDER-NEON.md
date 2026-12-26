@@ -27,7 +27,7 @@ and [health checks](https://render.com/docs/health-checks). `autoDeployTrigger:
 3. Initial provisioning is provider-free: this Blueprint prompts only for the
    Neon URL, pilot invite mapping, and admin token. Do not add provider keys or
    submit live searches during provisioning. For a separately approved pilot
-   window, add `CLOUD_LLM_MODEL` and matching `OPENAI_KEY_1` together in
+   window, add `CLOUD_LLM_MODEL=gemini-3.5-flash-lite` and matching `GEMINI_KEY_1` together in
    Render, then add `SERPAPI_KEY_1` for live flight/booking flows. Weather is
    optional; add `WEATHER_KEY_1` only when explicitly authorized. Cloud APIs can
    incur provider-side charges; Render's free service plan does not make those
@@ -96,5 +96,5 @@ change eligibility, sleep/cold-start behavior, quotas, retention, or pricing;
 an owner must review the current provider dashboards and disable upgrades or
 paid add-ons. Free web instances may sleep, so the first request can be slow or
 readiness can take time after a cold start. The manifest sets both monthly
-pilot caps to `2` (including retries) as a deliberately tiny acceptance-window
-default; change them only through an explicit review.
+pilot caps to `4` outbound attempts (including retries) for the pilot and each
+traveler; change them only through an explicit review.

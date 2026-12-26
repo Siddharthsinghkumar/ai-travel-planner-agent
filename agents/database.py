@@ -200,6 +200,42 @@ class BackgroundJob(Base):
     event_seq = Column(Integer, nullable=False, default=0)
     payload = Column(JSON, nullable=True)
 
+
+class MemberPreference(Base):
+    """Durable, owner-scoped profile preferences for an invited pilot member."""
+
+    __tablename__ = "member_preferences"
+    __table_args__ = (UniqueConstraint("principal_id", name="uq_member_preferences_principal"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    principal_id = Column(String(128), nullable=False, index=True)
+    display_name = Column(String(120), nullable=True)
+    travel_style = Column(String(80), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class MemberItinerary(Base):
+    """Compact saved plan; intentionally excludes provider links and raw responses."""
+
+    __tablename__ = "member_itineraries"
+    __table_args__ = (
+        UniqueConstraint("principal_id", "content_fingerprint", name="uq_member_itinerary_owner_fingerprint"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    principal_id = Column(String(128), nullable=False, index=True)
+    title = Column(String(160), nullable=False)
+    origin = Column(String(64), nullable=True)
+    destination = Column(String(64), nullable=True)
+    start_date = Column(String(32), nullable=True)
+    end_date = Column(String(32), nullable=True)
+    notes = Column(Text, nullable=True)
+    segments = Column(JSON, nullable=False, default=list)
+    content_fingerprint = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
 def _ensure_provider_key_state_columns(engine) -> None:
     try:
         inspector = inspect(engine)

@@ -2,6 +2,7 @@ import logging
 import logging.config
 import re
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from core.env_config import get_env_bool, get_env_str
 
@@ -69,6 +70,7 @@ _BEARER_TOKEN_RE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+\-/]+=*")
 _ACCOUNT_META_RE = re.compile(
     r'(?i)(plan_searches_left|searches_left|total_searches_left|plan_name|account_data|next_reset|reset_at)\s*[:=]\s*"?([^",}\s]+)'
 )
+_URL_RE = re.compile(r"https?://[^\s\]}>\"']+", re.IGNORECASE)
 
 
 def _parse_log_level() -> str:
@@ -82,6 +84,18 @@ def _parse_bool_env(name: str, default: bool = False) -> bool:
 
 def _redact_text(text: str) -> str:
     value = str(text)
+    # Provider URLs commonly carry both credentials and traveler-controlled
+    # query values.  Keep the useful origin/path but never emit the query or
+    # fragment, even when a parameter is not named like a secret.
+    def _strip_url_query(match: re.Match[str]) -> str:
+        candidate = match.group(0)
+        try:
+            parts = urlsplit(candidate)
+            return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        except Exception:
+            return candidate.split("?", 1)[0].split("#", 1)[0]
+
+    value = _URL_RE.sub(_strip_url_query, value)
     value = _AUTH_BEARER_ASSIGNMENT_RE.sub(lambda m: f"Authorization{m.group(1)}{_REDACTION_MASK}", value)
     value = _KEY_VALUE_ASSIGNMENT_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{_REDACTION_MASK}", value)
     value = _JSON_SECRET_RE.sub(lambda m: f'{m.group(1)}"{_REDACTION_MASK}"', value)
@@ -89,6 +103,27 @@ def _redact_text(text: str) -> str:
     value = _BEARER_TOKEN_RE.sub(f"Bearer {_REDACTION_MASK}", value)
     value = _ACCOUNT_META_RE.sub(lambda m: f"{m.group(1)}={_REDACTION_MASK}", value)
     return value
+
+
+def safe_provider_url(value: Any) -> str:
+    """Return only the scheme/authority/path of a provider URL for logs."""
+    return _URL_RE.sub(
+        lambda match: _strip_url_query_for_public(match.group(0)),
+        str(value or ""),
+    )
+
+
+def _strip_url_query_for_public(value: str) -> str:
+    try:
+        parts = urlsplit(value)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except Exception:
+        return value.split("?", 1)[0].split("#", 1)[0]
+
+
+def safe_provider_error(exc: BaseException) -> str:
+    """Bounded, query-free exception text suitable for provider logs."""
+    return _redact_text(f"{type(exc).__name__}: {exc}")[:500]
 
 
 def _key_looks_sensitive(key: Any) -> bool:

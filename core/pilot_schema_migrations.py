@@ -19,7 +19,7 @@ from agents.database import Base, get_engine
 logger = logging.getLogger(__name__)
 
 MIGRATION_TABLE = "pilot_schema_migrations"
-CURRENT_VERSION = 1
+CURRENT_VERSION = 2
 _LEGACY_REQUIRED = {
     "session_history": {"id", "user_id", "created_at", "user_query", "agent_reasoning", "tool_output", "final_response"},
     "provider_key_states": {
@@ -121,6 +121,12 @@ def _apply_v1(connection: Any) -> None:
     _verify_current_shape(connection)
 
 
+def _apply_v2(connection: Any) -> None:
+    """Add durable member profiles and owner-scoped compact itineraries."""
+    Base.metadata.create_all(bind=connection)
+    _verify_current_shape(connection)
+
+
 def migrate_pilot_schema(engine: Engine | None = None) -> int:
     """Apply known pilot migrations and return the resulting schema version.
 
@@ -143,10 +149,18 @@ def migrate_pilot_schema(engine: Engine | None = None) -> int:
         if version == CURRENT_VERSION:
             _verify_current_shape(connection)
             return version
-        if version != 0:
+        if version not in {0, 1}:
             raise PilotSchemaMigrationError(f"no migration path from version {version}")
-        _apply_v1(connection)
-        connection.execute(text(f"INSERT INTO {MIGRATION_TABLE} (version) VALUES (:version)"), {"version": CURRENT_VERSION})
+        if version == 0:
+            _apply_v1(connection)
+        _apply_v2(connection)
+        connection.execute(
+            text(
+                f"INSERT INTO {MIGRATION_TABLE} (version, applied_at) "
+                "VALUES (:version, CURRENT_TIMESTAMP)"
+            ),
+            {"version": CURRENT_VERSION},
+        )
         return CURRENT_VERSION
 
 

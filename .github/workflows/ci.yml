@@ -167,7 +167,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.lock -r requirements-dev.txt
       - name: Run RAGAS Eval (Merlin/Local Stack)
-        run: pytest -q tests/eval/
+        # Keep score output visible in the job log; the eval job remains
+        # keyless/offline and does not call a provider.
+        run: pytest -q -s tests/eval/
 
   frontend-levasion:
     runs-on: ubuntu-latest
@@ -230,7 +232,7 @@ jobs:
           venv/bin/python -m pytest -q tests/test_api.py -k "pilot_allowance"
 
   auto-merge:
-    needs: [lint, fast-tests, slow-tests, ragas-eval, frontend-levasion, zap-baseline, semgrep-async-db, import-check, pip-audit, npm-audit, secret-scan, compose-config, image-scan, image-sbom]
+    needs: [lint, fast-tests, slow-tests, ragas-eval, frontend-levasion, zap-baseline, semgrep-async-db, import-check, pip-audit, npm-audit, secret-scan, compose-config, dev-image-gates, image-scan, image-sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -414,6 +416,75 @@ jobs:
         run: docker compose version
       - name: Validate production Compose configuration
         run: scripts/ci_validate_compose.sh
+
+  dev-image-gates:
+    # This is the always-on dev evidence path. It intentionally builds only
+    # trusted pushes, loads the image locally, and never needs registry
+    # credentials. PRs and manual release dispatches use their own paths.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      LOCAL_IMAGE: llm-travel-agent:dev-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build exact dev revision locally
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.LOCAL_IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Record local image identity
+        run: |
+          set -euo pipefail
+          image_id="$(docker image inspect --format '{{.Id}}' "$LOCAL_IMAGE")"
+          test -n "$image_id"
+          echo "tested_revision=${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          echo "local_image=${LOCAL_IMAGE}" >> "$GITHUB_STEP_SUMMARY"
+          echo "local_image_id=${image_id}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Scan exact local image
+        uses: aquasecurity/trivy-action@0.35.0
+        with:
+          image-ref: ${{ env.LOCAL_IMAGE }}
+          format: table
+          output: dev-trivy-image-scan.txt
+          exit-code: 1
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+          vuln-type: os,library
+      - name: Upload dev Trivy scan artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-trivy-image-scan
+          path: dev-trivy-image-scan.txt
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Generate SBOM for exact local image
+        if: always()
+        uses: anchore/sbom-action@v0.17.8
+        with:
+          image: ${{ env.LOCAL_IMAGE }}
+          format: cyclonedx-json
+          output-file: dev-image-sbom.cdx.json
+          upload-artifact: false
+      - name: Upload dev image SBOM artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-image-sbom-cyclonedx
+          path: dev-image-sbom.cdx.json
+          retention-days: 14
+          if-no-files-found: error
 
   image-build:
     needs: [lint, fast-tests, slow-tests, semgrep-async-db, import-check, pip-audit, npm-audit, frontend-levasion, secret-scan, compose-config]

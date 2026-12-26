@@ -41,7 +41,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                 # provider fields; the checker intentionally consumes only the
                 # stable readiness booleans.
                 "provider_status": {
-                    "openai": {
+                    "gemini": {
                         "configured": True,
                         "initialized": True,
                         "usable": True,
@@ -49,13 +49,13 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                     }
                 },
                 "llm_modes": ["cloud_only"],
-                "cloud_providers": ["openai"],
-                "defaults": {"llm_mode": "cloud_only", "cloud_provider": "openai"},
+                "cloud_providers": ["gemini"],
+                "defaults": {"llm_mode": "cloud_only", "cloud_provider": "gemini"},
                 "cloud_usable": True,
                 "cloud_enabled_by_config": True,
                 "provider_switch_enabled": False,
-                "usable_cloud_providers": ["openai"],
-                "effective_default_provider": "openai",
+                "usable_cloud_providers": ["gemini"],
+                "effective_default_provider": "gemini",
                 "effective_mode": "cloud_only",
                 "backend_availability": {"cloud": True, "ollama": False},
                 "config_authority": {},
@@ -68,7 +68,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                 "serpapi": [
                     {"index": 1, "active": active, "state": "active" if active else "exhausted"}
                 ],
-                "openai": [{"index": 1, "active": True, "state": "active"}],
+                "gemini": [{"index": 1, "active": True, "state": "active"}],
             }
         else:
             self.send_response(404)
@@ -77,7 +77,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         if self.scenario == "malformed":
             body = {"not": "the contract"}
         elif self.scenario == "unusable" and self.path == "/llm/options":
-            body["provider_status"]["openai"]["usable"] = False
+            body["provider_status"]["gemini"]["usable"] = False
             body["cloud_usable"] = False
         payload = json.dumps(body).encode()
         self.send_response(200)

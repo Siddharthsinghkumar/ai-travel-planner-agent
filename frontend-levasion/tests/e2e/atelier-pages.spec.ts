@@ -23,12 +23,38 @@ test.describe('atelier page interactions', () => {
     expect(planningRequests).toEqual([]);
   });
 
-  test('Profile refinement changes the sample preference without account behavior', async ({ page }) => {
+  test('member profile loads, saves preferences, manages journeys, and clears on logout', async ({ page }) => {
+    let preferences = { principal_id: 'invited_traveler', display_name: 'Sid', travel_style: 'Minimalist Brutalism', updated_at: '2026-12-26T00:00:00Z' };
+    let itineraries = [{ id: 7, principal_id: 'invited_traveler', title: 'CDG to MXP · design week', origin: 'CDG', destination: 'MXP', start_date: '2027-04-12', end_date: null, notes: 'CDG to MXP for design week', segments: [{ flight_no: 'AF1234', airline: 'Air France' }], created_at: '2026-12-26T00:00:00Z', updated_at: '2026-12-26T00:00:00Z' }];
+    await page.addInitScript(() => window.localStorage.setItem('travelyst_auth_token', 'test-member-token'));
+    await page.route('**/me/preferences', async (route) => {
+      if (route.request().method() === 'PUT') preferences = { ...preferences, ...route.request().postDataJSON(), updated_at: '2026-12-26T00:01:00Z' };
+      await route.fulfill({ json: preferences });
+    });
+    await page.route('**/me/itineraries**', async (route) => {
+      if (route.request().method() === 'DELETE') { itineraries = []; await route.fulfill({ status: 204, body: '' }); return; }
+      await route.fulfill({ json: itineraries });
+    });
     await page.goto('/profile');
+    await expect(page.getByRole('heading', { name: 'Welcome, Sid' })).toBeVisible();
+    await expect(page.getByText('CDG → MXP · 2027-04-12')).toBeVisible();
     await page.getByRole('button', { name: /Refine/ }).click();
     await page.getByRole('button', { name: 'Alpine Sanctuary', exact: true }).click();
     await expect(page.getByText('Current preference: Alpine Sanctuary')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Alpine Sanctuary', exact: true })).toHaveClass(/is-selected/);
+    await page.getByRole('button', { name: 'Save preferences' }).click();
+    await expect(page.getByRole('status')).toContainText('preferences are saved');
+    await page.reload();
+    await expect(page.getByText('Current preference: Alpine Sanctuary')).toBeVisible();
+    await page.getByRole('button', { name: 'Reopen' }).click();
+    await expect(page).toHaveURL(/\/planner$/);
+    await expect(page.getByLabel('Your trip request')).toHaveValue('CDG to MXP for design week');
+    await page.goBack();
+    await page.getByRole('button', { name: /Delete CDG to MXP/ }).click();
+    await expect(page.getByText('No saved journeys yet')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear member session' }).click();
+    await expect(page.getByRole('heading', { name: 'Member access' })).toBeVisible();
+    await expect(page.getByText('CDG → MXP · 2027-04-12')).toHaveCount(0);
   });
 
   test('Checkout is an inert preview with identity and payment controls disabled', async ({ page }) => {

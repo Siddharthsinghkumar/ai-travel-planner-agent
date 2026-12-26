@@ -413,7 +413,7 @@ The integrated tests cover real reservation under the authenticated API context 
 | `SCRATCH_DB` equal to `POSTGRES_DB` | exit 2, `ERROR: SCRATCH_DB must not be the live database` |
 | `DROP_EXISTING_SCRATCH_DB=1` | exit 0, explicit reset only |
 | `KEEP_SCRATCH_DB=1` | exit 0, scratch database retained |
-| `migrate_pilot_schema` first/second/third run | `1` / `1` / `1`; one `pilot_schema_migrations` row; 8 public tables created |
+| `migrate_pilot_schema` first/second/third run | `2` / `2` / `2`; one `pilot_schema_migrations` row; 9 public tables created (including member profiles and itineraries) |
 | `migrate_pilot_schema` with an unknown public table present | refused: `unknown public tables present; refusing migration` |
 | `venv/bin/python -m pytest -q tests/test_pg_restore_test.py` | **10 passed** (2 existing host-script cases + 8 new Compose pre-flight cases) |
 | `git diff --check` | exit 0 |

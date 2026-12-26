@@ -2,6 +2,7 @@
 import pytest
 import types
 import time
+from contextlib import asynccontextmanager
 
 import agents.cloud_llm as cloud_llm
 
@@ -160,6 +161,58 @@ def test_init_provider_gemini_initializes_via_httpx_adapter(monkeypatch):
     adapter, retry_exc = cloud_llm._init_provider("gemini")
     assert adapter is not None
     assert adapter.provider == "gemini"
+
+
+@pytest.mark.asyncio
+async def test_gemini_adapter_posts_configured_model_without_network(monkeypatch):
+    """Exercise the real Gemini REST adapter with a fully local HTTP seam."""
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "candidates": [{"content": {"parts": [{"text": "synthetic reply"}]}}],
+                "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 2, "totalTokenCount": 3},
+            }
+
+    class FakeHttpClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def post(self, url, *, headers, json, timeout):
+            captured.update(url=url, headers=headers, payload=json, timeout=timeout)
+            return FakeResponse()
+
+    @asynccontextmanager
+    async def fake_reserve(_service):
+        yield (0, "synthetic-gemini-key")
+
+    monkeypatch.setattr(cloud_llm, "_reserve_provider_key", fake_reserve)
+    monkeypatch.setattr(cloud_llm.httpx, "AsyncClient", FakeHttpClient)
+    monkeypatch.setattr(cloud_llm.key_manager, "record_usage", lambda *_args, **_kwargs: _completed())
+
+    response = await cloud_llm.ProviderAdapter("gemini").create_completion(
+        model="gemini-3.5-flash-lite",
+        messages=[{"role": "user", "content": "hello"}],
+        temperature=0.0,
+        max_tokens=8,
+        timeout=2.0,
+    )
+
+    assert response.choices[0].message.content == "synthetic reply"
+    assert captured["url"].endswith("/models/gemini-3.5-flash-lite:generateContent")
+    assert captured["headers"] == {"x-goog-api-key": "synthetic-gemini-key"}
+    assert captured["payload"]["contents"][0]["parts"][0]["text"] == "hello"
+
+
+async def _completed():
+    return None
 
 
 def test_resolve_provider_entries_falls_back_when_selected_provider_missing():

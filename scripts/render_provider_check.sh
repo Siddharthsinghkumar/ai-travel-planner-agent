@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Authenticated, no-spend Render rollout check. Both endpoints are diagnostic
-# reads; neither contacts OpenAI, SerpAPI, or another external provider.
+# reads; neither contacts Gemini, SerpAPI, or another external provider.
 BASE_URL="${BASE_URL:-${1:-}}"
 ADMIN_TOKEN_VALUE="${ADMIN_TOKEN_VALUE:-}"
 if [[ -z "${BASE_URL}" || -z "${ADMIN_TOKEN_VALUE}" ]]; then
@@ -45,9 +45,10 @@ get_diagnostic /health/keys "${tmpdir}/health-keys.json"
 
 if ! jq -e '
   (.provider_status | type == "object") and
-  (.provider_status.openai | type == "object") and
-  (.provider_status.openai.configured | type == "boolean") and
-  (.provider_status.openai.usable | type == "boolean") and
+  (.provider_status.gemini | type == "object") and
+  (.provider_status.gemini.configured | type == "boolean") and
+  (.provider_status.gemini.usable | type == "boolean") and
+  (.defaults.cloud_provider == "gemini") and
   (.cloud_usable | type == "boolean")
 ' "${tmpdir}/llm-options.json" >/dev/null || ! jq -e '
   (.serpapi | type == "array") and
@@ -57,18 +58,18 @@ if ! jq -e '
   exit 1
 fi
 
-openai_configured="$(jq -r '.provider_status.openai.configured' "${tmpdir}/llm-options.json")"
-openai_usable="$(jq -r '.provider_status.openai.usable' "${tmpdir}/llm-options.json")"
+gemini_configured="$(jq -r '.provider_status.gemini.configured' "${tmpdir}/llm-options.json")"
+gemini_usable="$(jq -r '.provider_status.gemini.usable' "${tmpdir}/llm-options.json")"
 cloud_usable="$(jq -r '.cloud_usable' "${tmpdir}/llm-options.json")"
 serpapi_active="$(jq '[.serpapi[] | select(.active == true)] | length' "${tmpdir}/health-keys.json")"
 
 echo "Render diagnostic reads passed (no provider calls made)."
-echo "OpenAI: configured=${openai_configured} usable=${openai_usable} cloud_usable=${cloud_usable}"
+echo "Gemini: configured=${gemini_configured} usable=${gemini_usable} cloud_usable=${cloud_usable}"
 echo "SerpAPI: active_key_slots=${serpapi_active} (quota/billing not probed)"
 
 failed=0
-if [[ "${openai_configured}" != "true" || "${openai_usable}" != "true" || "${cloud_usable}" != "true" ]]; then
-  echo "FAIL: cloud_only rollout requires a configured and usable OpenAI provider." >&2
+if [[ "${gemini_configured}" != "true" || "${gemini_usable}" != "true" || "${cloud_usable}" != "true" ]]; then
+  echo "FAIL: cloud_only rollout requires a configured and usable Gemini provider." >&2
   failed=1
 fi
 if [[ "${serpapi_active}" -lt 1 ]]; then
@@ -76,4 +77,4 @@ if [[ "${serpapi_active}" -lt 1 ]]; then
   failed=1
 fi
 if [[ "${failed}" -ne 0 ]]; then exit 1; fi
-echo "PASS: OpenAI and SerpAPI configuration are present for pilot rollout."
+echo "PASS: Gemini and SerpAPI configuration are present for pilot rollout."

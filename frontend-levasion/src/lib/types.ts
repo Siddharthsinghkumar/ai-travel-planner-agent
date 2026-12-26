@@ -171,6 +171,45 @@ export interface BookingResolveHandoffResponse {
   best_flight?: Flight | Record<string, unknown>;
 }
 
+export type MemberTravelStyle = "Minimalist Brutalism" | "Alpine Sanctuary" | "Desert Isolation";
+
+export interface MemberPreferences {
+  principal_id: string;
+  display_name?: string | null;
+  travel_style?: MemberTravelStyle | null;
+  updated_at?: string | null;
+}
+
+export interface SavedItinerarySegment {
+  date?: string;
+  flight_no?: string;
+  airline?: string;
+  departure_time?: string;
+  arrival_time?: string;
+  origin?: string;
+  destination?: string;
+  cabin?: string;
+  duration?: string;
+  price_inr?: number;
+  currency?: string;
+  stops?: number;
+  note?: string;
+}
+
+export interface MemberItinerary {
+  id: number;
+  principal_id: string;
+  title: string;
+  origin?: string | null;
+  destination?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  notes?: string | null;
+  segments: SavedItinerarySegment[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface BookingResolveState {
   status: "idle" | "resolving" | "resolved" | "failed";
   message?: string;

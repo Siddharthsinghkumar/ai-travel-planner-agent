@@ -38,6 +38,7 @@ GATE_JOBS = (
     "npm-audit",
     "secret-scan",
     "compose-config",
+    "dev-image-gates",
     "image-build",
     "image-scan",
     "image-sbom",
@@ -184,6 +185,28 @@ def test_compose_config_runs_the_validator_script(jobs: dict) -> None:
     assert job.get("continue-on-error") in (None, False)
     scripts = " ".join(_normalise(step.get("run", "")) for step in _steps(job))
     assert "scripts/ci_validate_compose.sh" in scripts
+
+
+def test_dev_image_gates_are_blocking_local_evidence_only(jobs: dict) -> None:
+    job = jobs["dev-image-gates"]
+    assert job.get("continue-on-error") in (None, False)
+    condition = _normalise(job.get("if", ""))
+    assert condition == "github.event_name == 'push' && github.ref == 'refs/heads/dev'"
+    assert "pull_request" not in condition
+    steps = _steps(job)
+    build = _step_using(job, "docker/build-push-action")
+    assert build["with"]["load"] is True
+    assert build["with"]["push"] is False
+    assert "${{ env.LOCAL_IMAGE }}" in str(build["with"]["tags"])
+    assert not any("docker/login-action" in str(step.get("uses", "")) for step in steps)
+    trivy = _step_using(job, "aquasecurity/trivy-action")
+    sbom = _step_using(job, "anchore/sbom-action")
+    assert trivy["with"]["image-ref"] == "${{ env.LOCAL_IMAGE }}"
+    assert sbom["with"]["image"] == "${{ env.LOCAL_IMAGE }}"
+    assert str(trivy["with"]["exit-code"]) == "1"
+    assert sbom["with"]["format"] == "cyclonedx-json"
+    assert _step_named(job, "Upload dev Trivy scan artifact").get("if") == "always()"
+    assert _step_named(job, "Upload dev image SBOM artifact").get("if") == "always()"
 
 
 def test_compose_validator_script_parses() -> None:

@@ -33,6 +33,7 @@ from core.config import TESTING
 # API key manager for rotation and exhaustion handling
 from core.api_key_manager import key_manager
 from core.iata_resolver import city_for_iata, is_iata_token
+from core.logging_config import safe_provider_url, safe_provider_error
 
 # ----------------------------------------------------------------------
 # Module‑level configuration and state
@@ -284,8 +285,7 @@ async def _make_request_raw(
                         logger.debug(
                             "WEATHER API TRACE",
                             extra={
-                                "request_url": url,
-                                "request_params": _redact_request_params(params_with_key),
+                                "endpoint": safe_provider_url(url),
                                 "response_keys": sorted(list(data.keys()))[:50] if isinstance(data, dict) else None,
                             },
                         )
@@ -486,7 +486,7 @@ async def _get_coordinates(city: str) -> tuple[float, float]:
 
     # Fast-path cache check (TTLCache handles expiration automatically)
     if city_lower in _geocode_cache:
-        logger.debug("Geocoding cache hit", extra={"city": city})
+        logger.debug("Geocoding cache hit")
         return _geocode_cache[city_lower]
 
     # Dedupe concurrent requests for the same location
@@ -643,7 +643,7 @@ async def get_current_weather(
                 if aqi_value is not None:
                     result.air_quality_index = AQI(aqi_value)
         except Exception as e:
-            logger.warning("Could not fetch AQI for current weather", extra={"error": str(e)})
+            logger.warning("Could not fetch AQI for current weather", extra={"error": safe_provider_error(e)})
 
         TOOL_REQUESTS.labels(tool="weather", status="success").inc()
         return result
@@ -861,14 +861,14 @@ async def get_forecast_for_date(
         # Catch any unexpected error (e.g., all keys unauthorized, geocoding failure)
         logger.warning(
             "get_forecast_for_date: forecast unavailable, falling back to current weather",
-            extra={"error": str(e), "location": location}
+            extra={"error": safe_provider_error(e)}
         )
         try:
             return await get_current_weather(location, units)
         except Exception as current_e:
             logger.warning(
                 "get_forecast_for_date: current weather unavailable, returning empty weather response",
-                extra={"error": str(current_e), "location": location},
+                extra={"error": safe_provider_error(current_e)},
             )
             return _empty_weather_response(location)
 
@@ -880,7 +880,7 @@ async def get_forecast_for_date(
             current = await get_current_weather(location=location, units=units)
             aqi = current.air_quality_index
         except Exception as current_err:
-            logger.warning("Could not fetch AQI for forecast", extra={"error": str(current_err)})
+            logger.warning("Could not fetch AQI for forecast", extra={"error": safe_provider_error(current_err)})
 
     if not forecasts:
         logger.warning("get_forecast_for_date: no forecast entries returned, using current weather")
@@ -889,7 +889,7 @@ async def get_forecast_for_date(
         except Exception as current_e:
             logger.warning(
                 "get_forecast_for_date: no forecast and current weather unavailable, returning empty weather response",
-                extra={"error": str(current_e), "location": location},
+                extra={"error": safe_provider_error(current_e)},
             )
             return _empty_weather_response(location)
 
@@ -984,7 +984,7 @@ async def health_check() -> str:
                     logger.debug("Weather health check passed")
                     return "ok"
                 except (httpx.TimeoutException, httpx.ConnectError) as e:
-                    logger.warning("Weather health check network error", extra={"error": str(e), "attempt": attempt+1})
+                    logger.warning("Weather health check network error", extra={"error": safe_provider_error(e), "attempt": attempt+1})
                     if attempt == 1:
                         # final attempt failed
                         raise

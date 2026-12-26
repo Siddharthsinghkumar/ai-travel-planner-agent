@@ -21,17 +21,21 @@ services:
       - key: PILOT_RELEASE_GATE
         value: '1'
       - key: PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT
-        value: '2'
+        value: '4'
       - key: PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT
-        value: '2'
+        value: '4'
       - key: LLM_MODE
         value: cloud_only
       - key: USE_CLOUD_LLM
         value: '1'
       - key: CLOUD_PROVIDER_CHAIN
-        value: openai
+        value: gemini
       - key: CLOUD_PROVIDER
-        value: openai
+        value: gemini
+      - key: CLOUD_LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
       - key: PLANNER_PREWARM
         value: '0'
       - key: PRICE_TRACKER_ENABLED

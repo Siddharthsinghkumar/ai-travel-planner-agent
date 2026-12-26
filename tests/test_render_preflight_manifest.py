@@ -21,6 +21,10 @@ def test_render_preflight_is_keyless_and_passes() -> None:
     assert "provider or database calls" in result.stdout
     assert "OPENAI_KEY_1" not in result.stdout
 
+    blueprint = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    assert "PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT\n        value: '4'" in blueprint
+    assert "PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT\n        value: '4'" in blueprint
+
 
 def test_render_preflight_rejects_synthetic_worker_blueprint() -> None:
     with tempfile.TemporaryDirectory() as directory:

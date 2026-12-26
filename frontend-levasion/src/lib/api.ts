@@ -192,6 +192,43 @@ export async function postJson<T>(
   }
 }
 
+export async function putJson<T>(
+  path: string,
+  payload: unknown,
+  options?: RequestOptions
+): Promise<T> {
+  const resp = await fetch(`${API_BASE}${path}`, {
+    method: "PUT",
+    headers: buildRequestHeaders({ "Content-Type": "application/json" }, options),
+    body: JSON.stringify(payload),
+    cache: options?.cache,
+    signal: options?.signal,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new ApiError(extractErrorDetail(data, `HTTP Error ${resp.status}`), resp.status, data);
+  }
+  return data as T;
+}
+
+export async function deleteJson<T = void>(
+  path: string,
+  options?: RequestOptions
+): Promise<T> {
+  const resp = await fetch(`${API_BASE}${path}`, {
+    method: "DELETE",
+    headers: buildRequestHeaders({}, options),
+    cache: options?.cache,
+    signal: options?.signal,
+  });
+  if (resp.status === 204) return undefined as T;
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new ApiError(extractErrorDetail(data, `HTTP Error ${resp.status}`), resp.status, data);
+  }
+  return data as T;
+}
+
 export async function getJson<T>(
   path: string,
   options?: RequestOptions

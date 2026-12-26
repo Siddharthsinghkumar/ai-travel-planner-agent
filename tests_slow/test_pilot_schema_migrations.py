@@ -111,6 +111,22 @@ def test_rerun_is_idempotent_and_unknown_state_fails_safely(migration_db):
         migrate_pilot_schema(migration_db)
 
 
+def test_version_one_upgrade_adds_member_tables_without_losing_rows(migration_db):
+    """A previously stamped v1 database receives only the new member tables."""
+    Base.metadata.create_all(bind=migration_db)
+    with migration_db.begin() as conn:
+        conn.execute(text("INSERT INTO session_history (user_id, user_query) VALUES ('v1-user', 'kept')"))
+        conn.execute(text("DROP TABLE member_itineraries, member_preferences"))
+        conn.execute(text(f"CREATE TABLE {MIGRATION_TABLE} (version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL)"))
+        conn.execute(text(f"INSERT INTO {MIGRATION_TABLE} (version, applied_at) VALUES (1, CURRENT_TIMESTAMP)"))
+
+    assert migrate_pilot_schema(migration_db) == CURRENT_VERSION
+    tables = set(inspect(migration_db).get_table_names())
+    assert {"member_preferences", "member_itineraries"} <= tables
+    with migration_db.connect() as conn:
+        assert conn.execute(text("SELECT user_query FROM session_history WHERE user_id = 'v1-user'")).scalar_one() == "kept"
+
+
 def test_incomplete_existing_table_is_not_stamped(migration_db):
     with migration_db.begin() as conn:
         conn.execute(text("CREATE TABLE provider_state_overrides (id SERIAL PRIMARY KEY)"))
@@ -124,6 +140,6 @@ def test_forged_current_version_with_missing_column_is_rejected(migration_db):
     with migration_db.begin() as conn:
         conn.execute(text("ALTER TABLE session_history DROP COLUMN meta"))
         conn.execute(text(f"CREATE TABLE {MIGRATION_TABLE} (version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL)"))
-        conn.execute(text(f"INSERT INTO {MIGRATION_TABLE} (version, applied_at) VALUES (1, CURRENT_TIMESTAMP)"))
+        conn.execute(text(f"INSERT INTO {MIGRATION_TABLE} (version, applied_at) VALUES ({CURRENT_VERSION}, CURRENT_TIMESTAMP)"))
     with pytest.raises(PilotSchemaMigrationError, match="missing ORM columns"):
         migrate_pilot_schema(migration_db)

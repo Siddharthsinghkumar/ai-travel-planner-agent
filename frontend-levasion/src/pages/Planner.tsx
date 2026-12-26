@@ -4,6 +4,8 @@ import { useRef, useState, type FormEvent, type CSSProperties } from 'react';
 import FlightResults from '../components/FlightResults';
 import SearchInviteForm from '../components/SearchInviteForm';
 import { recordPilotEvent } from '../lib/pilotAnalytics';
+import { hasConfiguredAuthToken } from '../lib/api';
+import { buildSavedItinerary, saveMemberItinerary } from '../lib/member';
 import suiteImage from '../assets/stitch/milan-suite.jpg';
 import travelerImage from '../assets/stitch/atelier-traveler-portrait.jpg';
 import womanImage from '../assets/stitch/atelier-woman-portrait.jpg';
@@ -16,6 +18,9 @@ export default function Planner() {
   const [query, setQuery] = useState(initialQuery);
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery.trim());
   const { start, cancel, tokens, isStreaming, error, inviteStatus, reasoningSteps, finalJson } = useStreamingPlan();
+  const [savingItinerary, setSavingItinerary] = useState(false);
+  const [savedItineraryId, setSavedItineraryId] = useState<number | null>(null);
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
   // isStreaming is state, so two submit events in the same tick can otherwise
   // both observe false before React commits the first start().
   const submitLockRef = useRef(false);
@@ -52,6 +57,25 @@ export default function Planner() {
   );
   const isNoFlights = finalJson?.failure_reason === 'no_flights' || Boolean(finalJson?.no_flights_reason);
   const showingExample = !query.trim() && !finalJson && !error && !isStreaming;
+
+  const saveItinerary = async () => {
+    if (!finalJson || !hasFlights || savingItinerary) return;
+    if (!hasConfiguredAuthToken()) {
+      setSaveMessage('Enter your pilot invite before saving a journey.');
+      return;
+    }
+    setSavingItinerary(true);
+    setSaveMessage(null);
+    try {
+      const saved = await saveMemberItinerary(buildSavedItinerary(submittedQuery, finalJson));
+      setSavedItineraryId(saved.id);
+      setSaveMessage('Journey saved to your member atelier.');
+    } catch (cause) {
+      setSaveMessage(cause instanceof Error ? cause.message : 'This journey could not be saved. Please try again.');
+    } finally {
+      setSavingItinerary(false);
+    }
+  };
 
   return (
     <div className="planner-atelier">
@@ -114,7 +138,14 @@ export default function Planner() {
         </div>
 
         {finalJson && hasFlights && !error && !isStreaming && (
-          <FlightResults plan={finalJson} query={submittedQuery} />
+          <>
+            <FlightResults plan={finalJson} query={submittedQuery} />
+            <section className="planner-atelier__save" aria-label="Save itinerary">
+              <div><h3>Keep this journey</h3><p>Save the submitted trip and compact flight details to your private member atelier. Provider links, tokens, and raw responses are never stored.</p></div>
+              <button data-testid="save-itinerary" type="button" disabled={savingItinerary || savedItineraryId !== null} onClick={() => void saveItinerary()}>{savedItineraryId !== null ? 'Journey saved' : savingItinerary ? 'Saving…' : 'Save itinerary'}</button>
+              {saveMessage && <p role="status" aria-live="polite">{saveMessage}</p>}
+            </section>
+          </>
         )}
         </section>
         <aside className="planner-atelier__insights">

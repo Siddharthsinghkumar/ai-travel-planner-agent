@@ -178,6 +178,67 @@ async function submitPlan(page: Page, query: string) {
 }
 
 test.describe('L’ÉVASION pilot flow (mocked legacy API)', () => {
+  test('saves flights supplied only through debug_info using the compact member shape', async ({ page }) => {
+    const debugFlight: FlightFixture & { date: string; travel_class: string } = {
+      ...selectedFlight,
+      flight_no: 'DBG 204',
+      airline: 'Debug Air',
+      date: '2027-04-12',
+      travel_class: 'Premium economy',
+    };
+    let savedPayload: Record<string, unknown> | null = null;
+    await page.addInitScript(() => window.localStorage.setItem('travelyst_auth_token', 'test-member-token'));
+    await installNetworkGuard(page, {
+      debug_info: {
+        intent: { origin_iata: 'DEL', destination_iata: 'FCO', date: '2027-04-12', return_date: '2027-04-20' },
+        all_flights: [debugFlight],
+        top_flights: [debugFlight],
+      },
+      result_status: 'success',
+    });
+    await page.route('**/me/itineraries', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      savedPayload = route.request().postDataJSON() as Record<string, unknown>;
+      await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({
+        id: 42,
+        principal_id: 'invited_traveler',
+        ...savedPayload,
+        created_at: '2026-12-26T00:00:00Z',
+        updated_at: '2026-12-26T00:00:00Z',
+      }) });
+    });
+
+    await page.goto('/planner');
+    await page.getByRole('textbox').first().fill(INITIAL_QUERY);
+    await page.getByRole('button', { name: 'Generate Itinerary' }).click({ force: true });
+    await expect(page.getByTestId('flight-result')).toContainText('DBG 204');
+    await page.getByTestId('save-itinerary').click();
+    await expect(page.getByRole('status')).toContainText('Journey saved');
+
+    expect(savedPayload).toEqual({
+      title: INITIAL_QUERY,
+      origin: 'DEL',
+      destination: 'FCO',
+      start_date: '2027-04-12',
+      end_date: '2027-04-20',
+      notes: INITIAL_QUERY,
+      segments: [{
+        date: '2027-04-12',
+        flight_no: 'DBG 204',
+        airline: 'Debug Air',
+        departure_time: '08:30',
+        arrival_time: '14:10',
+        origin: 'DEL',
+        destination: 'FCO',
+        cabin: 'Premium economy',
+        duration: '580 min',
+        price_inr: 28400,
+        currency: 'INR',
+        stops: 1,
+      }],
+    });
+  });
+
   test('carries and edits the query, shows flight data, and resolves the selected row', async ({ page }) => {
     const { apiRequests, unexpectedRequests } = await installNetworkGuard(page, {
       best_flight: selectedFlight,

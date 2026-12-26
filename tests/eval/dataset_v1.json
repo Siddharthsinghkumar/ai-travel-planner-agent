@@ -1,0 +1,16 @@
+{
+  "dataset": "levasion-rag-offline",
+  "version": "1.0.0",
+  "thresholds": {"recall_at_4": 0.80, "mrr": 0.70, "no_answer_accuracy": 1.0},
+  "cases": [
+    {"id": "dot-24-hour", "query": "What is the US DOT 24-hour cancellation rule?", "relevant_sources": ["change_cancel_policies.md"], "reference_answer": "The US DOT requires a 24-hour free cancellation policy when purchased at least 7 days before departure."},
+    {"id": "carry-on-liquids", "query": "What is the 3-1-1 rule for liquids in carry-on baggage?", "relevant_sources": ["baggage_rules.md"], "reference_answer": "Liquids in carry-on baggage are limited to containers of 100 ml or less in one transparent bag of about 1 liter."},
+    {"id": "cash-declaration", "query": "How much cash must travelers declare to customs?", "relevant_sources": ["currency_money_management.md", "baggage_rules.md"], "reference_answer": "Cash exceeding USD 10,000 or its equivalent must be declared to customs."},
+    {"id": "international-arrival", "query": "How early should I arrive at the airport for an international flight?", "relevant_sources": ["airport_ground_transport.md"], "reference_answer": "Travelers should generally arrive at least 3 hours before an international flight, with extra time during peak hours."},
+    {"id": "lithium-battery", "query": "Where should spare lithium batteries and power banks be carried?", "relevant_sources": ["baggage_rules.md"], "reference_answer": "Spare lithium batteries and power banks must be carried in the cabin, not checked baggage."},
+    {"id": "flight-disruption-refund", "query": "When can a passenger get a cash refund after a flight cancellation or significant schedule change?", "relevant_sources": ["change_cancel_policies.md", "disruption_rights.md"], "reference_answer": "A passenger is entitled to a full cash refund when the airline cancels a flight or makes a significant schedule change."},
+    {"id": "travel-insurance", "query": "What can travel insurance cover during trip interruption or delay?", "relevant_sources": ["travel_insurance_health.md"], "reference_answer": "Trip insurance can cover trip interruption and delay, including reimbursement for additional expenses, subject to the policy."},
+    {"id": "sustainable-flight", "query": "What are practical ways to reduce the environmental impact of air travel?", "relevant_sources": ["sustainable_travel.md"], "reference_answer": "Travelers can reduce impact by choosing direct flights, using rail where practical, and packing lightly."},
+    {"id": "negative-mars-hotel-pet-policy", "query": "What is the pet policy for hotels on Mars?", "relevant_sources": [], "unanswerable": true, "max_retrieval_score": 0.45}
+  ]
+}

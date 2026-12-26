@@ -179,7 +179,7 @@ Two mechanisms exist. Neither is a general migration framework.
    docker compose --env-file "$COMPOSE_ENV_FILE" \
      -f docker-compose.yml -f deploy/compose.prod.yml \
      exec -T api python -m core.pilot_schema_migrations --confirm-pilot-migration
-   # prints: pilot schema version 1
+   # prints: pilot schema version 2
    ```
 
    Behaviour (verified 2026-12-11 against a disposable PostgreSQL 16 database):
@@ -190,7 +190,9 @@ Two mechanisms exist. Neither is a general migration framework.
      back both.
    - Idempotent: at `CURRENT_VERSION` it re-verifies that every ORM table and
      column exists and returns the same version without touching data. Running
-     it twice is a no-op (verified: `1` then `1`, one version row).
+     it twice is a no-op (verified: `2` then `2`, one version row). Existing
+     version-1 pilot databases are upgraded with the member profile and
+     compact itinerary tables while preserving existing rows.
    - Fail-closed: it refuses unknown public tables (for example an unrelated
      `drill_rows` table), a legacy `session_history`/`provider_key_states` that
      is missing its expected columns, an unsupported version, or a
@@ -521,8 +523,8 @@ data, no provider calls.
 | `DROP_EXISTING_SCRATCH_DB=1` | exit 0, resets only when explicitly requested |
 | `KEEP_SCRATCH_DB=1` | exit 0, scratch database retained |
 | Cleanup | no `llm_backup_manifest_*` database and no `*.partial` file left behind |
-| `migrate_pilot_schema` first run | version `1` |
-| `migrate_pilot_schema` second run | version `1` (idempotent, one version row) |
+| `migrate_pilot_schema` first run | version `2` |
+| `migrate_pilot_schema` second run | version `2` (idempotent, one version row) |
 | Unknown public table present | refused: `unknown public tables present; refusing migration` |
 | `venv/bin/python -m pytest -q tests/test_pg_restore_test.py` | 10 passed |
 

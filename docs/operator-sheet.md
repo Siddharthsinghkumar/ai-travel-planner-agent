@@ -162,7 +162,7 @@ Quick triage sequence:
 
 Before calling the live `/ask` provider path, run the repository's keyless
 diagnostic check with an operator token. It reads only the protected,
-sanitized `/llm/options` and `/health/keys` endpoints; it does not call OpenAI,
+sanitized `/llm/options` and `/health/keys` endpoints; it does not call Gemini,
 SerpAPI, or any other external provider and never prints token/key values:
 
 ```bash
@@ -175,15 +175,31 @@ Run this against the direct Render service origin. The checked-in Caddy and
 Cloudflare-tunnel ingress intentionally deny these diagnostic paths before
 proxying; they are not valid targets for this checker.
 
-A pass requires `OpenAI: configured=true usable=true cloud_usable=true` and at
+A pass requires `Gemini: configured=true usable=true cloud_usable=true` and at
 least one `SerpAPI: active_key_slots` value. The check explicitly does not
 prove remaining SerpAPI quota or billing; those require owner/provider
-evidence. If OpenAI is unusable, add/repair the dashboard-injected numbered
-key pool (`OPENAI_KEY_1+`) before using the `cloud_only` pilot. If no SerpAPI
+evidence. Render's reviewed blueprint selects Gemini only with
+`CLOUD_LLM_MODEL=gemini-3.5-flash-lite`; add/repair the dashboard-injected
+numbered key pool (`GEMINI_KEY_1+`) if Gemini is unusable before using the
+`cloud_only` pilot. If no SerpAPI
 slot is active, add/repair `SERPAPI_KEY_1+`. Numbered keys are preferred; when
-no numbered key exists, the key manager accepts the compatibility aliases
-`OPENAI_API_KEY` and `SERPAPI_API_KEY` as fallbacks. These aliases remain
+no numbered key exists for SerpAPI, the key manager accepts the compatibility
+alias `SERPAPI_API_KEY` as a fallback. These aliases remain
 non-canonical and should not override a numbered pool.
+
+The reviewed Render pilot blueprint sets both the pilot-wide and invited-
+traveler monthly attempt caps to `4`. This is a Render-specific budget; local
+and generic preflight tests may use smaller synthetic caps, and the traveler
+cap must never exceed the pilot-wide cap.
+
+### Dev image evidence gate
+
+Every trusted push to `dev` runs `dev-image-gates`, which builds the exact
+revision into a local runner image and then runs blocking Trivy and CycloneDX
+SBOM steps against that same image tag. Reports are uploaded as CI artifacts;
+the job does not publish an image and never runs for pull requests. The
+separate `image-build` → digest scan/SBOM → promotion path remains owner-gated
+and is the only path allowed to publish or promote a registry image.
 
 ## 6) Async-Job / Jobs / Topology
 

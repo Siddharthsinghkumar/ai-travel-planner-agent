@@ -85,12 +85,19 @@ def main() -> int:
     required_values = {
         "PILOT_RELEASE_GATE": "1",
         "LLM_MODE": "cloud_only",
-        "CLOUD_PROVIDER_CHAIN": "openai",
-        "CLOUD_PROVIDER": "openai",
+        "CLOUD_PROVIDER_CHAIN": "gemini",
+        "CLOUD_PROVIDER": "gemini",
+        "CLOUD_LLM_MODEL": "gemini-3.5-flash-lite",
+        "GEMINI_MODEL": "gemini-3.5-flash-lite",
         "PLANNER_PREWARM": "0",
         "PRICE_TRACKER_ENABLED": "0",
         "RUN_KEY_REFRESH": "0",
         "SERVE_FRONTEND": "1",
+        # The reviewed Render pilot budget: four outbound attempts per month
+        # for the pilot and for each invited traveler. Generic/local preflight
+        # tests intentionally continue to exercise other cap values.
+        "PILOT_SERPAPI_MONTHLY_ATTEMPT_LIMIT": "4",
+        "PILOT_TRAVELER_MONTHLY_ATTEMPT_LIMIT": "4",
     }
     for key, expected in required_values.items():
         if env_map.get(key, {}).get("value") != expected:

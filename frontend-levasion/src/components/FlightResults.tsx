@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE, ApiError, BOOKING_AUTH_TOKEN_CHANGED_EVENT, clearConfiguredAuthToken, getConfiguredAuthToken, hasConfiguredAuthToken, pilotAllowanceMessage, postJson, setConfiguredAuthToken } from "../lib/api";
+import { getPlanFlights } from "../lib/member";
 import { recordPilotEvent } from "../lib/pilotAnalytics";
 import type { BookingResolveHandoffResponse, Flight, TripPlan } from "../lib/types";
 
@@ -101,15 +102,7 @@ function isAuthError(message: string): boolean {
 
 export default function FlightResults({ plan, query }: Props) {
   const flights = useMemo(() => {
-    const debug = record(plan.debug_info);
-    const candidates = [...(plan.all_flights || []), ...(plan.top_flights || []), ...(Array.isArray(debug.all_flights) ? debug.all_flights as Flight[] : []), ...(Array.isArray(debug.top_flights) ? debug.top_flights as Flight[] : []), ...(plan.best_flight ? [plan.best_flight] : [])];
-    const seen = new Set<string>();
-    return candidates.filter((flight) => {
-      const key = flightKey(flight);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    return getPlanFlights(plan);
   }, [plan]);
   const [rowStates, setRowStates] = useState<Record<string, RowState>>({});
   const [clearedProviderKeys, setClearedProviderKeys] = useState<Set<string>>(() => new Set());

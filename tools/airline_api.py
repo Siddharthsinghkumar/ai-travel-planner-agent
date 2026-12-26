@@ -34,6 +34,7 @@ from core.config import TESTING
 from core.api_key_manager import key_manager as api_key_manager
 from core.env_config import get_env_bool, get_env_float, get_env_int
 from core.iata_resolver import city_for_iata, resolve_location
+from core.logging_config import safe_provider_url, safe_provider_error
 
 load_dotenv()
 
@@ -155,7 +156,7 @@ def _redact_request_params(params: dict) -> dict:
 
 
 def _redact_sensitive_url(value: str) -> str:
-    text = str(value or "")
+    text = safe_provider_url(value)
     if "api_key=" not in text and "apikey=" not in text:
         return text
     try:
@@ -174,7 +175,7 @@ def _redact_sensitive_url(value: str) -> str:
 
 
 def _safe_exception_text(exc: Exception) -> str:
-    return _redact_sensitive_url(str(exc or ""))
+    return safe_provider_error(exc)
 
 # ----------------------------------------------------------------------
 # Custom exceptions
@@ -786,7 +787,7 @@ async def search_flights(
 
                                 # --- Log the outgoing request (with API key redacted) ---
                                 logger.debug("SerpAPI HTTP request", extra={
-                                    "params": {k: v for k, v in params.items() if k != "api_key"},
+                                    "endpoint": safe_provider_url(url),
                                     "key_source": "api_key_manager.reserve_key:serpapi",
                                     "key_idx": idx,
                                     "key_fp": key_fp,
@@ -904,8 +905,7 @@ async def search_flights(
                                     logger.debug(
                                         "AIRLINE API TRACE",
                                         extra={
-                                            "request_url": url,
-                                            "request_params": _redact_request_params(params),
+                                            "endpoint": safe_provider_url(url),
                                             "response_keys": sorted(list(data.keys()))[:50] if isinstance(data, dict) else None,
                                         },
                                     )
@@ -1331,7 +1331,7 @@ async def search_flights(
                                             "filtered_count": len(parsed_results)
                                         })
                                     else:
-                                        logger.warning("Could not resolve layover city", extra={"city": layover_city})
+                                        logger.warning("Could not resolve layover city")
 
                                 # ---- price_insights (route-level, one per response) ----
                                 raw_price_insights = data.get("price_insights") or None
@@ -1477,7 +1477,7 @@ async def search_flights(
                     if is_exhausted:
                         logger.error(
                             "All SerpAPI keys exhausted — failing fast to avoid wasted retries",
-                            extra={"error": str(e)},
+                            extra={"error": safe_provider_error(e)},
                         )
                         raise AirlineAPIError(
                             "All SerpAPI keys are currently exhausted. Wait for cooldown or add more SERPAPI_KEY_n entries."

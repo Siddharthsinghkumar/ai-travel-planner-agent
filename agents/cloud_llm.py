@@ -38,7 +38,10 @@ import core.metrics as app_metrics
 logger = logging.getLogger(__name__)
 
 # Environment configuration defaults (dynamic reads happen at runtime where required)
-DEFAULT_MODEL = get_env_str("CLOUD_LLM_MODEL", "gpt-4o-mini")
+# Gemini is the canonical cloud default. Alternate providers remain available
+# when explicitly selected in CLOUD_PROVIDER_CHAIN/CLOUD_PROVIDER and can use
+# their own model names through CLOUD_LLM_MODEL.
+DEFAULT_MODEL = get_env_str("CLOUD_LLM_MODEL", "gemini-3.5-flash-lite")
 DEFAULT_TIMEOUT = get_env_float("CLOUD_LLM_TIMEOUT", 30.0)
 DEFAULT_TEMPERATURE = get_env_float("CLOUD_LLM_TEMPERATURE", 0.7)
 DEFAULT_MAX_TOKENS = get_env_int("CLOUD_LLM_MAX_TOKENS", 1024)
@@ -95,6 +98,14 @@ def _bounded_models_to_try(primary_model: str, fallback_models: List[str]) -> Li
     if not ordered:
         ordered.append(primary_model)
     return ordered[:_model_attempt_budget()]
+
+
+def _resolve_gemini_model(model: Optional[str]) -> str:
+    """Prefer the per-request model, then Gemini-specific, then cloud default."""
+    requested = str(model or "").strip()
+    if requested:
+        return requested
+    return get_env_str("GEMINI_MODEL", get_env_str("CLOUD_LLM_MODEL", DEFAULT_MODEL)).strip()
 
 
 def _fallback_reason_bucket(exc: Exception) -> str:
@@ -789,7 +800,7 @@ class ProviderAdapter:
 
         elif provider == "gemini":
             async with _reserve_provider_key("gemini") as (idx, key):
-                gemini_model = get_env_str("GEMINI_MODEL", "gemini-1.5-flash")
+                gemini_model = _resolve_gemini_model(model)
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
                 contents = []
                 for msg in messages:
@@ -1000,7 +1011,7 @@ class ProviderAdapter:
         elif provider == "gemini":
             async def _stream_generator():
                 async with _reserve_provider_key("gemini") as (idx, key):
-                    gemini_model = get_env_str("GEMINI_MODEL", "gemini-1.5-flash")
+                    gemini_model = _resolve_gemini_model(model)
                     url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
                     contents = []
                     for msg in messages:

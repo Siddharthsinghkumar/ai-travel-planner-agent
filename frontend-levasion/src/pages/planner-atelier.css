@@ -10,3 +10,4 @@
    second outer column, which forces its inner 3/6/3 grid to overflow. */
 .planner-atelier{display:block}
 .planner-atelier{padding-top:6rem}
+.planner-atelier__save{align-items:center;border:1px solid #4d463555;background:#191818;display:flex;gap:1.5rem;justify-content:space-between;margin-top:1.25rem;padding:1.25rem;flex-wrap:wrap}.planner-atelier__save h3{font-family:'Noto Serif',Georgia,serif;font-size:1.3rem;font-weight:400;margin:0 0 .35rem}.planner-atelier__save p{color:#aaa298;font-size:.76rem;line-height:1.6;margin:0;max-width:620px}.planner-atelier__save button{background:#f2ca50;border:0;color:#271f0b;cursor:pointer;font:700 .68rem Manrope,sans-serif;letter-spacing:.1em;padding:.85rem 1rem;text-transform:uppercase;white-space:nowrap}.planner-atelier__save button:disabled{cursor:not-allowed;opacity:.55}.planner-atelier__save>p{color:#f2ca50;flex-basis:100%}
