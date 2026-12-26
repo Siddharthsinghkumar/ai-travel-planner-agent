@@ -105,7 +105,9 @@ def test_redact_sensitive_url_masks_query_api_key():
     raw = "https://serpapi.com/account.json?api_key=topsecret&engine=google_flights"
     redacted = _redact_sensitive_url(raw)
     assert "topsecret" not in redacted
-    assert "api_key=%2A%2A%2AREDACTED%2A%2A%2A" in redacted
+    # Provider URLs are logged without any query string: besides credentials,
+    # this avoids leaking traveler-controlled search parameters.
+    assert redacted == "https://serpapi.com/account.json"
 
 
 def test_expand_airports_uses_central_resolver_for_city_name():
