@@ -236,6 +236,11 @@ class MemberItinerary(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
+
+# Account models live in their own module, but are imported here so every
+# metadata consumer (startup, migrations, and offline tests) sees them.
+from core.account_models import Account, AccountSession, AccountToken  # noqa: E402,F401
+
 def _ensure_provider_key_state_columns(engine) -> None:
     try:
         inspector = inspect(engine)

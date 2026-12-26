@@ -31,8 +31,13 @@ async def run_price_tracker_loop(app: FastAPI, *, logger) -> None:
     while getattr(app.state, "price_tracker_enabled", False):
         try:
             app.state.price_tracker_status["last_started_at"] = datetime.utcnow().isoformat() + "Z"
+            # Durable watches are the restart-safe path. Refreshes are strictly
+            # cache-only; a cache miss is recorded and never triggers provider
+            # polling or consumes pilot quota.
+            durable_summary = await asyncio.to_thread(price_tracker.refresh_price_watches)
             alerts = await price_tracker.check_held_booking_prices()
-            app.state.price_tracker_status["last_alert_count"] = len(alerts)
+            app.state.price_tracker_status["last_alert_count"] = len(alerts) + len(durable_summary.get("alerts", []))
+            app.state.price_tracker_status["last_watch_summary"] = durable_summary
             app.state.price_tracker_status["last_error"] = None
             # Session memory hygiene: prune expired sessions on tracker cadence
             try:

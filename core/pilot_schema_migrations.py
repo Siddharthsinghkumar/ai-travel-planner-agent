@@ -15,11 +15,15 @@ from typing import Any
 from sqlalchemy import Engine, inspect, text
 
 from agents.database import Base, get_engine
+# Register the durable price-watch tables in the migration metadata. Importing
+# the model module performs no provider calls; it only declares SQLAlchemy
+# tables so v3 can create and validate them alongside account state.
+from tools.price_tracker import PriceDropAlert, PriceSnapshot, PriceWatch  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
 MIGRATION_TABLE = "pilot_schema_migrations"
-CURRENT_VERSION = 2
+CURRENT_VERSION = 3
 _LEGACY_REQUIRED = {
     "session_history": {"id", "user_id", "created_at", "user_query", "agent_reasoning", "tool_output", "final_response"},
     "provider_key_states": {
@@ -127,6 +131,12 @@ def _apply_v2(connection: Any) -> None:
     _verify_current_shape(connection)
 
 
+def _apply_v3(connection: Any) -> None:
+    """Add first-party accounts, opaque sessions, and one-use mail tokens."""
+    Base.metadata.create_all(bind=connection)
+    _verify_current_shape(connection)
+
+
 def migrate_pilot_schema(engine: Engine | None = None) -> int:
     """Apply known pilot migrations and return the resulting schema version.
 
@@ -149,11 +159,16 @@ def migrate_pilot_schema(engine: Engine | None = None) -> int:
         if version == CURRENT_VERSION:
             _verify_current_shape(connection)
             return version
-        if version not in {0, 1}:
+        if version not in {0, 1, 2}:
             raise PilotSchemaMigrationError(f"no migration path from version {version}")
         if version == 0:
             _apply_v1(connection)
-        _apply_v2(connection)
+            version = 1
+        if version == 1:
+            _apply_v2(connection)
+            version = 2
+        if version == 2:
+            _apply_v3(connection)
         connection.execute(
             text(
                 f"INSERT INTO {MIGRATION_TABLE} (version, applied_at) "

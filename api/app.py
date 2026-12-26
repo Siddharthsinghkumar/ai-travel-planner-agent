@@ -92,6 +92,7 @@ from api.contracts import LLMOptionsResponseContract, VersionResponseContract
 from api.runtime_legacy_llm import shutdown_legacy_llm_client, startup_legacy_llm_client
 from api.routes_booking_tracking import build_booking_tracking_router
 from api.routes_member import build_member_router
+from api.routes_account import build_account_router
 from api.runtime_key_manager import shutdown_key_manager_runtime, startup_key_manager_runtime
 from api.runtime_price_tracker import run_price_tracker_loop
 
@@ -1535,6 +1536,7 @@ app.include_router(
     )
 )
 app.include_router(build_member_router())
+app.include_router(build_account_router())
 
 # Add CORS middleware with strict origin parsing.
 # Production must provide explicit trusted origins (scheme + host + optional port).
@@ -3623,6 +3625,16 @@ async def frontend_profile():
 @app.get("/checkout", include_in_schema=False)
 async def frontend_checkout():
     return await _frontend_or_404("/checkout")
+
+
+@app.get("/account/verify", include_in_schema=False)
+async def frontend_account_verify():
+    return await _frontend_or_404("/account/verify")
+
+
+@app.get("/account/reset", include_in_schema=False)
+async def frontend_account_reset():
+    return await _frontend_or_404("/account/reset")
 
 
 @app.get("/index.html", include_in_schema=False)

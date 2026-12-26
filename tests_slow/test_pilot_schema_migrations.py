@@ -127,6 +127,22 @@ def test_version_one_upgrade_adds_member_tables_without_losing_rows(migration_db
         assert conn.execute(text("SELECT user_query FROM session_history WHERE user_id = 'v1-user'")).scalar_one() == "kept"
 
 
+def test_version_two_upgrade_adds_account_and_price_watch_tables_without_losing_rows(migration_db):
+    """A v2 pilot database receives the account and durable watch tables."""
+    Base.metadata.create_all(bind=migration_db)
+    with migration_db.begin() as conn:
+        conn.execute(text("INSERT INTO session_history (user_id, user_query) VALUES ('v2-user', 'kept')"))
+        conn.execute(text("DROP TABLE account_tokens, account_sessions, accounts, price_watches, price_drop_alerts, price_snapshots"))
+        conn.execute(text(f"CREATE TABLE {MIGRATION_TABLE} (version INTEGER PRIMARY KEY, applied_at TIMESTAMP NOT NULL)"))
+        conn.execute(text(f"INSERT INTO {MIGRATION_TABLE} (version, applied_at) VALUES (2, CURRENT_TIMESTAMP)"))
+
+    assert migrate_pilot_schema(migration_db) == CURRENT_VERSION
+    tables = set(inspect(migration_db).get_table_names())
+    assert {"accounts", "account_sessions", "account_tokens", "price_watches", "price_drop_alerts", "price_snapshots"} <= tables
+    with migration_db.connect() as conn:
+        assert conn.execute(text("SELECT user_query FROM session_history WHERE user_id = 'v2-user'")).scalar_one() == "kept"
+
+
 def test_incomplete_existing_table_is_not_stamped(migration_db):
     with migration_db.begin() as conn:
         conn.execute(text("CREATE TABLE provider_state_overrides (id SERIAL PRIMARY KEY)"))

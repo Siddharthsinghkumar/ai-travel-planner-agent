@@ -599,6 +599,58 @@ def build_booking_tracking_router(
             job_contract_payload=job_contract_payload_fn(),
         )
 
+    @router.get("/price-tracking/watches")
+    async def price_tracking_watches(
+        include_stopped: bool = Query(False),
+        principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    ):
+        """List this principal's durable flight watches."""
+        from tools.price_tracker import list_price_watches
+
+        items = await asyncio.to_thread(
+            list_price_watches,
+            owner_principal_id=principal.principal_id,
+            include_stopped=include_stopped,
+        )
+        return {"count": len(items), "items": items}
+
+    @router.post("/price-tracking/refresh")
+    async def price_tracking_refresh(
+        watch_id: Optional[int] = Query(None, ge=1),
+        principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    ):
+        """Run a bounded refresh for this principal's watches.
+
+        Cache-only by default. Cold-cache provider polling requires the
+        operator-only ``PRICE_WATCH_PROVIDER_POLLING_ENABLED`` opt-in.
+        """
+        from tools.price_tracker import refresh_price_watches
+
+        summary = await asyncio.to_thread(
+            refresh_price_watches,
+            owner_principal_id=principal.principal_id,
+            watch_id=watch_id,
+            force=True,
+        )
+        return {"action": "price_tracking_refresh", **summary}
+
+    @router.post("/price-tracking/watches/{watch_id}/stop")
+    async def price_tracking_watch_stop(
+        watch_id: int,
+        principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    ):
+        """Stop one owner-scoped watch; stopping is idempotent for that owner."""
+        from tools.price_tracker import stop_price_watch
+
+        ok = await asyncio.to_thread(
+            stop_price_watch,
+            watch_id=watch_id,
+            owner_principal_id=principal.principal_id,
+        )
+        if not ok:
+            raise HTTPException(status_code=404, detail="watch not found")
+        return {"watch_id": watch_id, "status": "STOPPED"}
+
     @router.post("/price-tracking/alerts/{alert_id}/ack")
     async def price_tracking_ack(
         alert_id: int,

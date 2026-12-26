@@ -38,7 +38,8 @@ from typing import Optional, Dict, Any
 from cachetools import TTLCache
 from core.env_config import get_env_int
 
-from sqlalchemy import Column, Integer, String, Float, JSON, DateTime, Boolean, Text
+from sqlalchemy import Column, Integer, String, Float, JSON, DateTime, Boolean, Text, UniqueConstraint
+from sqlalchemy.exc import IntegrityError
 from agents.database import Base, SessionLocal, get_engine
 from tools import price_tracker_tool_gateway as tracker_gateway
 
@@ -69,6 +70,17 @@ PRICE_DROP_ALERT_THRESHOLD_PCT = float(
 )  # alert when price drops ≥5% below held price
 SNAPSHOT_RETENTION_DAYS = int(os.getenv("PRICE_SNAPSHOT_RETENTION_DAYS", "30"))
 CHECK_COOLDOWN_SECONDS = int(os.getenv("PRICE_CHECK_COOLDOWN_SECONDS", "1800"))  # 30 minutes
+PRICE_WATCH_MAX_DAYS = max(1, int(os.getenv("PRICE_WATCH_MAX_DAYS", "30")))
+PRICE_WATCH_INTERVAL_SECONDS = max(60, int(os.getenv("PRICE_WATCH_INTERVAL_SECONDS", str(CHECK_COOLDOWN_SECONDS))))
+PRICE_WATCH_MAX_BACKOFF_SECONDS = max(
+    PRICE_WATCH_INTERVAL_SECONDS,
+    int(os.getenv("PRICE_WATCH_MAX_BACKOFF_SECONDS", "21600")),
+)
+PRICE_WATCH_LEASE_SECONDS = max(30, int(os.getenv("PRICE_WATCH_LEASE_SECONDS", "300")))
+PRICE_WATCH_PROVIDER_POLLING_ENV = "PRICE_WATCH_PROVIDER_POLLING_ENABLED"
+PRICE_WATCH_PROVIDER_TIMEOUT_SECONDS = max(
+    5, int(os.getenv("PRICE_WATCH_PROVIDER_TIMEOUT_SECONDS", "20"))
+)
 
 # Bounded LRU cache for booking token throttling
 THROTTLE_MAX_SIZE = 5000
@@ -135,11 +147,500 @@ class PriceDropAlert(Base):
     acknowledged    = Column(Boolean,    default=False)
 
 
+class PriceWatch(Base):
+    """Durable, owner-scoped opt-in watch for a held flight selection.
+
+    Refreshes consume the successful-search cache by default. Cold-cache
+    provider polling is a separate, explicit operator opt-in.
+    """
+    __tablename__ = "price_watches"
+    __table_args__ = (
+        UniqueConstraint("owner_principal_id", "booking_id", name="uq_price_watch_owner_booking"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_principal_id = Column(String(128), nullable=False, index=True)
+    booking_id = Column(Integer, nullable=False, index=True)
+    origin = Column(String(3), nullable=False, index=True)
+    destination = Column(String(3), nullable=False, index=True)
+    travel_date = Column(String(10), nullable=False, index=True)
+    baseline_price = Column(Float, nullable=False)
+    currency = Column(String(3), nullable=False, default="INR")
+    threshold_pct = Column(Float, nullable=False, default=PRICE_DROP_ALERT_THRESHOLD_PCT)
+    status = Column(String(16), nullable=False, default="ACTIVE", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    last_checked_at = Column(DateTime, nullable=True)
+    next_check_at = Column(DateTime, nullable=True, index=True)
+    lease_until = Column(DateTime, nullable=True, index=True)
+    failure_count = Column(Integer, nullable=False, default=0)
+    last_result = Column(String(32), nullable=True)
+    last_error = Column(Text, nullable=True)
+
+
 def ensure_tables():
     Base.metadata.create_all(bind=get_engine())
 
 
 ensure_tables()
+
+
+# ----------------------------------------------------------------------
+# Durable opt-in watches
+# ----------------------------------------------------------------------
+
+def _watch_currency(value: Any) -> str:
+    currency = str(value or "INR").strip().upper()
+    # PriceSnapshot/PriceDropAlert are explicitly INR fields.  Rejecting a
+    # mismatched currency is safer than silently comparing unlike amounts.
+    if currency != "INR":
+        raise ValueError("only INR price watches are supported")
+    return currency
+
+
+def _watch_payload(row: PriceWatch) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "booking_id": row.booking_id,
+        "origin": row.origin,
+        "destination": row.destination,
+        "travel_date": row.travel_date,
+        "baseline_price": row.baseline_price,
+        "currency": row.currency,
+        "threshold_pct": row.threshold_pct,
+        "status": row.status,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "last_checked_at": row.last_checked_at.isoformat() if row.last_checked_at else None,
+        "next_check_at": row.next_check_at.isoformat() if row.next_check_at else None,
+        "last_result": row.last_result,
+        "failure_count": row.failure_count,
+    }
+
+
+def _watch_route_from_booking(booking: Any) -> tuple[str, str, str, float, str]:
+    flight = booking.flight if hasattr(booking, "flight") else (booking or {}).get("flight")
+    flight = flight if isinstance(flight, dict) else {}
+    origin = str(flight.get("origin") or flight.get("departure_iata") or "").strip().upper()
+    destination = str(flight.get("destination") or flight.get("arrival_iata") or "").strip().upper()
+    travel_date = str(flight.get("date") or flight.get("travel_date") or "").strip()
+    price = _extract_price_inr(flight.get("price_inr"))
+    currency = _watch_currency(flight.get("currency") or "INR")
+    if not re.fullmatch(r"[A-Z]{3}", origin) or not re.fullmatch(r"[A-Z]{3}", destination):
+        raise ValueError("watch requires three-letter origin and destination")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", travel_date):
+        raise ValueError("watch requires travel_date in YYYY-MM-DD format")
+    if price is None or price <= 0:
+        raise ValueError("watch requires a positive numeric price")
+    return origin, destination, travel_date, price, currency
+
+
+def create_price_watch(
+    *,
+    booking_id: int,
+    owner_principal_id: str,
+    expires_at: Optional[datetime] = None,
+    threshold_pct: float = PRICE_DROP_ALERT_THRESHOLD_PCT,
+) -> Optional[dict[str, Any]]:
+    """Create or return the active watch for an owner-owned saved booking."""
+    from tools.booking_handoff import Booking
+
+    normalized_owner = str(owner_principal_id or "").strip()
+    if not normalized_owner or int(booking_id) <= 0:
+        raise ValueError("owner_principal_id and positive booking_id are required")
+    threshold = float(threshold_pct)
+    if threshold <= 0 or threshold > 100:
+        raise ValueError("threshold_pct must be between 0 and 100")
+    now = datetime.utcnow()
+    requested_expiry = expires_at or (now + timedelta(days=PRICE_WATCH_MAX_DAYS))
+    max_expiry = now + timedelta(days=PRICE_WATCH_MAX_DAYS)
+    expiry = min(requested_expiry, max_expiry)
+    if expiry <= now:
+        raise ValueError("watch expiry must be in the future")
+
+    db = SessionLocal()
+    try:
+        booking = (
+            db.query(Booking)
+            .filter(
+                Booking.id == int(booking_id),
+                Booking.owner_principal_id == normalized_owner,
+            )
+            .first()
+        )
+        if booking is None:
+            return None
+        origin, destination, travel_date, price, currency = _watch_route_from_booking(booking)
+        existing = (
+            db.query(PriceWatch)
+            .filter(
+                PriceWatch.booking_id == int(booking_id),
+                PriceWatch.owner_principal_id == normalized_owner,
+            )
+            .first()
+        )
+        if existing:
+            if existing.status == "ACTIVE":
+                return _watch_payload(existing)
+            existing.origin = origin
+            existing.destination = destination
+            existing.travel_date = travel_date
+            existing.baseline_price = price
+            existing.currency = currency
+            existing.threshold_pct = threshold
+            existing.status = "ACTIVE"
+            existing.expires_at = expiry
+            existing.next_check_at = now
+            existing.last_result = "reactivated"
+            existing.last_error = None
+            existing.failure_count = 0
+            db.commit()
+            db.refresh(existing)
+            return _watch_payload(existing)
+        row = PriceWatch(
+            owner_principal_id=normalized_owner,
+            booking_id=int(booking_id),
+            origin=origin,
+            destination=destination,
+            travel_date=travel_date,
+            baseline_price=price,
+            currency=currency,
+            threshold_pct=threshold,
+            status="ACTIVE",
+            created_at=now,
+            expires_at=expiry,
+            next_check_at=now,
+        )
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            # Another worker may have created the same owner+booking watch
+            # concurrently. Return its canonical row instead of duplicating.
+            db.rollback()
+            existing = (
+                db.query(PriceWatch)
+                .filter(
+                    PriceWatch.booking_id == int(booking_id),
+                    PriceWatch.owner_principal_id == normalized_owner,
+                    PriceWatch.status == "ACTIVE",
+                )
+                .first()
+            )
+            return _watch_payload(existing) if existing else None
+        db.refresh(row)
+        return _watch_payload(row)
+    finally:
+        db.close()
+
+
+def list_price_watches(*, owner_principal_id: str, include_stopped: bool = False) -> list[dict[str, Any]]:
+    db = SessionLocal()
+    try:
+        query = db.query(PriceWatch).filter(PriceWatch.owner_principal_id == str(owner_principal_id))
+        if not include_stopped:
+            query = query.filter(PriceWatch.status == "ACTIVE")
+        rows = query.order_by(PriceWatch.created_at.desc()).limit(500).all()
+        return [_watch_payload(row) for row in rows]
+    finally:
+        db.close()
+
+
+def stop_price_watch(*, watch_id: int, owner_principal_id: str) -> bool:
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(PriceWatch)
+            .filter(PriceWatch.id == int(watch_id), PriceWatch.owner_principal_id == str(owner_principal_id))
+            .first()
+        )
+        if row is None:
+            return False
+        if row.status != "STOPPED":
+            row.status = "STOPPED"
+            row.lease_until = None
+            row.next_check_at = None
+            db.commit()
+        return True
+    finally:
+        db.close()
+
+
+def _claim_due_watch(watch_id: int, now: datetime) -> Optional[PriceWatch]:
+    db = SessionLocal()
+    try:
+        row = db.query(PriceWatch).filter(PriceWatch.id == int(watch_id)).with_for_update().first()
+        if row is None or row.status != "ACTIVE":
+            return None
+        if row.expires_at <= now:
+            row.status = "EXPIRED"
+            row.lease_until = None
+            row.next_check_at = None
+            db.commit()
+            return None
+        if row.lease_until and row.lease_until > now:
+            return None
+        row.lease_until = now + timedelta(seconds=PRICE_WATCH_LEASE_SECONDS)
+        db.commit()
+        # Commit expires ORM attributes under SQLAlchemy's default session
+        # policy; refresh before detaching so the worker can safely use the
+        # claimed immutable snapshot after closing this session.
+        db.refresh(row)
+        db.expunge(row)
+        return row
+    finally:
+        db.close()
+
+
+def _finish_watch(
+    watch_id: int,
+    *,
+    now: datetime,
+    result: str,
+    error: Optional[str] = None,
+    failed: bool = False,
+) -> None:
+    db = SessionLocal()
+    try:
+        row = db.get(PriceWatch, int(watch_id))
+        if row is None:
+            return
+        row.last_checked_at = now
+        row.last_result = result
+        row.last_error = str(error or "")[:500] or None
+        row.lease_until = None
+        if failed:
+            row.failure_count = int(row.failure_count or 0) + 1
+        else:
+            row.failure_count = 0
+        backoff = min(
+            PRICE_WATCH_MAX_BACKOFF_SECONDS,
+            PRICE_WATCH_INTERVAL_SECONDS * (2 ** min(int(row.failure_count or 0), 8)),
+        )
+        row.next_check_at = now + timedelta(seconds=backoff)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _persist_drop_alert(*, watch: PriceWatch, new_price: float, flight: Optional[dict]) -> Optional[dict[str, Any]]:
+    db = SessionLocal()
+    try:
+        drop_pct = ((watch.baseline_price - new_price) / watch.baseline_price) * 100
+        if drop_pct < float(watch.threshold_pct):
+            return None
+        recent = (
+            db.query(PriceDropAlert)
+            .filter(
+                PriceDropAlert.booking_id == watch.booking_id,
+                PriceDropAlert.new_price_inr == new_price,
+                PriceDropAlert.created_at >= datetime.utcnow() - timedelta(hours=24),
+            )
+            .order_by(PriceDropAlert.created_at.desc())
+            .first()
+        )
+        if recent is not None:
+            return {"alert_id": recent.id, "deduplicated": True}
+        row = PriceDropAlert(
+            booking_id=watch.booking_id,
+            origin=watch.origin,
+            destination=watch.destination,
+            travel_date=watch.travel_date,
+            held_price_inr=watch.baseline_price,
+            new_price_inr=new_price,
+            drop_pct=round(drop_pct, 1),
+            new_handoff_url=(flight or {}).get("shareable_link") or (flight or {}).get("handoff_url"),
+            created_at=datetime.utcnow(),
+            acknowledged=False,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return {"alert_id": row.id, "deduplicated": False, "drop_pct": row.drop_pct}
+    finally:
+        db.close()
+
+
+def _provider_polling_enabled() -> bool:
+    """Cold-cache polling is always off unless an operator explicitly enables it."""
+    value = str(os.getenv(PRICE_WATCH_PROVIDER_POLLING_ENV, "")).strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+def _flight_dict(flight: Any) -> dict[str, Any]:
+    if isinstance(flight, dict):
+        return dict(flight)
+    if hasattr(flight, "model_dump"):
+        return dict(flight.model_dump())
+    return dict(vars(flight)) if hasattr(flight, "__dict__") else {}
+
+
+def _selected_flight_matches(selected: dict[str, Any], candidate: dict[str, Any]) -> bool:
+    """Require a stable selected-flight identity; route/date alone is unsafe."""
+    selected_token = str(selected.get("booking_token") or "").strip()
+    candidate_token = str(candidate.get("booking_token") or "").strip()
+    if selected_token:
+        return bool(candidate_token) and selected_token == candidate_token
+    selected_no = str(selected.get("flight_no") or selected.get("flight_number") or "").strip().upper()
+    candidate_no = str(candidate.get("flight_no") or candidate.get("flight_number") or "").strip().upper()
+    if not selected_no or not candidate_no or selected_no != candidate_no:
+        return False
+    selected_airline = str(selected.get("airline") or selected.get("airline_code") or "").strip().upper()
+    candidate_airline = str(candidate.get("airline") or candidate.get("airline_code") or "").strip().upper()
+    return not selected_airline or not candidate_airline or selected_airline == candidate_airline
+
+
+def _poll_provider_for_watch(watch: PriceWatch) -> Optional[dict[str, Any]]:
+    """Fetch one cold-cache route using the canonical search integration.
+
+    This function is only called after the explicit opt-in check. The provider
+    search itself reserves the durable pilot/traveler allowance once per
+    outbound attempt and applies its existing retry/rate-limit policy.
+    """
+    from core.request_context import reset_principal_id, set_principal_id
+    from tools.airline_api import search_flights
+    from tools.booking_handoff import Booking
+
+    db = SessionLocal()
+    try:
+        booking = (
+            db.query(Booking)
+            .filter(
+                Booking.id == int(watch.booking_id),
+                Booking.owner_principal_id == str(watch.owner_principal_id),
+            )
+            .first()
+        )
+        selected = dict(booking.flight or {}) if booking is not None else {}
+    finally:
+        db.close()
+    if not selected:
+        return None
+
+    async def _search():
+        return await asyncio.wait_for(
+            search_flights(
+                watch.origin,
+                watch.destination,
+                watch.travel_date,
+                max_results=20,
+                use_cache=False,
+                restrict_fields=True,
+            ),
+            timeout=PRICE_WATCH_PROVIDER_TIMEOUT_SECONDS,
+        )
+
+    principal_token = set_principal_id(watch.owner_principal_id)
+    try:
+        flights, _insights = asyncio.run(_search())
+    finally:
+        reset_principal_id(principal_token)
+    for flight in flights or []:
+        candidate = _flight_dict(flight)
+        if _selected_flight_matches(selected, candidate):
+            return candidate
+    return {"_no_matching_flight": True}
+
+
+def _cached_flight_matches_watch(watch: PriceWatch, cached: dict[str, Any]) -> bool:
+    """Prevent a route-level cache's cheapest different flight from downgrading a watch."""
+    from tools.booking_handoff import Booking
+
+    db = SessionLocal()
+    try:
+        booking = (
+            db.query(Booking)
+            .filter(
+                Booking.id == int(watch.booking_id),
+                Booking.owner_principal_id == str(watch.owner_principal_id),
+            )
+            .first()
+        )
+        selected = dict(booking.flight or {}) if booking is not None else {}
+    finally:
+        db.close()
+    candidate = cached.get("cheapest_flight")
+    return bool(selected and isinstance(candidate, dict) and _selected_flight_matches(selected, candidate))
+
+
+def refresh_price_watches(
+    *,
+    owner_principal_id: Optional[str] = None,
+    watch_id: Optional[int] = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Refresh due durable watches, optionally polling cold cache when enabled."""
+    now = datetime.utcnow()
+    db = SessionLocal()
+    try:
+        query = db.query(PriceWatch).filter(PriceWatch.status == "ACTIVE")
+        if owner_principal_id is not None:
+            query = query.filter(PriceWatch.owner_principal_id == str(owner_principal_id))
+        if watch_id is not None:
+            query = query.filter(PriceWatch.id == int(watch_id))
+        if not force:
+            query = query.filter((PriceWatch.next_check_at.is_(None)) | (PriceWatch.next_check_at <= now))
+        ids = [int(value[0]) for value in query.with_entities(PriceWatch.id).limit(500).all()]
+    finally:
+        db.close()
+
+    provider_enabled = _provider_polling_enabled()
+    summary = {
+        "scanned": len(ids), "checked": 0, "cache_miss": 0, "alerts": [],
+        "skipped": 0, "provider_polling": provider_enabled, "provider_attempted": 0,
+        "no_match": 0,
+    }
+    for current_id in ids:
+        watch = _claim_due_watch(current_id, now)
+        if watch is None:
+            summary["skipped"] += 1
+            continue
+        cached = get_cached_flight_data(watch.origin, watch.destination, watch.travel_date)
+        if not cached or cached.get("cheapest_price") is None:
+            if provider_enabled:
+                try:
+                    summary["provider_attempted"] += 1
+                    polled = _poll_provider_for_watch(watch)
+                    if polled and polled.get("_no_matching_flight"):
+                        _finish_watch(current_id, now=now, result="no_match")
+                        summary["no_match"] += 1
+                        continue
+                    if polled and polled.get("price_inr") is not None:
+                        cached = {
+                            "cheapest_price": polled.get("price_inr"),
+                            "cheapest_flight": polled,
+                        }
+                except Exception as exc:
+                    _finish_watch(current_id, now=now, result="provider_error", error=str(exc), failed=True)
+                    logger.warning("price_watch_provider_poll_failed", extra={"watch_id": current_id, "exception_type": type(exc).__name__})
+                    continue
+            if not cached or cached.get("cheapest_price") is None:
+                _finish_watch(current_id, now=now, result="cache_miss")
+                summary["cache_miss"] += 1
+                continue
+        elif not _cached_flight_matches_watch(watch, cached):
+            _finish_watch(current_id, now=now, result="no_match")
+            summary["no_match"] += 1
+            continue
+        try:
+            new_price = float(cached["cheapest_price"])
+            if new_price <= 0:
+                raise ValueError("cached price is not positive")
+            record_id = _record_price_snapshot_sync(
+                origin=watch.origin,
+                destination=watch.destination,
+                travel_date=watch.travel_date,
+                price_inr=new_price,
+            )
+            alert = _persist_drop_alert(watch=watch, new_price=new_price, flight=cached.get("cheapest_flight"))
+            _finish_watch(current_id, now=now, result="checked")
+            summary["checked"] += 1
+            if alert and not alert.get("deduplicated"):
+                summary["alerts"].append({"watch_id": current_id, "snapshot_id": record_id, **alert})
+        except Exception as exc:
+            _finish_watch(current_id, now=now, result="error", error=str(exc), failed=True)
+            logger.warning("price_watch_refresh_failed", extra={"watch_id": current_id, "exception_type": type(exc).__name__})
+    return summary
 
 
 # ----------------------------------------------------------------------
@@ -802,6 +1303,26 @@ async def check_held_booking_prices() -> list[dict]:
         except Exception:
             logger.debug("Failed to record price snapshot for alert")
 
+        # Keep the legacy HELD-booking path durable as well.  PriceDropAlert is
+        # the in-app delivery queue consumed by /price-tracking/alerts.
+        persisted_alert = None
+        try:
+            legacy_watch = PriceWatch(
+                booking_id=int(booking_id),
+                origin=origin,
+                destination=destination,
+                travel_date=travel_date,
+                baseline_price=float(held_price),
+                threshold_pct=PRICE_DROP_ALERT_THRESHOLD_PCT,
+            )
+            persisted_alert = _persist_drop_alert(
+                watch=legacy_watch,
+                new_price=new_price,
+                flight=cheapest_flight,
+            )
+        except Exception:
+            logger.exception("Failed to persist price drop alert", extra={"booking_id": booking_id})
+
         alert = {
             "booking_id": booking_id,
             "origin": origin,
@@ -812,6 +1333,7 @@ async def check_held_booking_prices() -> list[dict]:
             "drop_pct": round(drop_pct, 1),
             "flight_no": cheapest_flight.get("flight_no") if cheapest_flight else None,
             "airline": cheapest_flight.get("airline") if cheapest_flight else None,
+            "alert_id": persisted_alert.get("alert_id") if isinstance(persisted_alert, dict) else None,
         }
         alerts_fired.append(alert)
         logger.info(

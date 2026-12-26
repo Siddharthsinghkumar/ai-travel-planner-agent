@@ -8,10 +8,13 @@ This module intentionally provides a small, pluggable dependency layer:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import secrets
 from typing import Dict, Optional
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -161,6 +164,67 @@ def _resolve_principal_for_token(token: str) -> Optional[str]:
     return None
 
 
+def _normalized_origin(raw: str) -> Optional[str]:
+    """Normalize a browser Origin without accepting credentials or paths."""
+    value = str(raw or "").strip().rstrip("/")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{parsed.scheme.lower()}://{host}{f':{port}' if port is not None else ''}"
+
+
+def _account_csrf_origins(request: Request) -> set[str]:
+    """Return origins allowed to mutate a cookie-authenticated account session."""
+    allowed: set[str] = set()
+    request_origin = _normalized_origin(f"{request.url.scheme}://{request.url.netloc}")
+    if request_origin:
+        allowed.add(request_origin)
+    for env_name in ("ALLOWED_ORIGINS", "ACCOUNT_EMAIL_ORIGIN"):
+        raw = get_env_str(env_name, "") or ""
+        for candidate in raw.split(","):
+            normalized = _normalized_origin(candidate)
+            if normalized:
+                allowed.add(normalized)
+    return allowed
+
+
+def enforce_account_csrf(request: Request, session: object) -> None:
+    """Require same-origin, session-bound CSRF for cookie mutations."""
+    if request.method.upper() in {"GET", "HEAD", "OPTIONS"}:
+        return
+    supplied = (request.headers.get("X-CSRF-Token") or "").strip()
+    cookie_value = (request.cookies.get("levasion_csrf") or "").strip()
+    origin = _normalized_origin(request.headers.get("Origin", ""))
+    fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    session_hash = str(getattr(session, "csrf_hash", "") or "").strip()
+    if (
+        not supplied
+        or not cookie_value
+        or not origin
+        or origin not in _account_csrf_origins(request)
+        or fetch_site in {"cross-site", "cross-origin"}
+        or not session_hash
+        or not hmac.compare_digest(supplied, cookie_value)
+        or not hmac.compare_digest(hashlib.sha256(supplied.encode("utf-8")).hexdigest(), session_hash)
+    ):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+
+
 def _extract_bearer_token(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials],
@@ -245,8 +309,17 @@ async def get_optional_principal_diagnostics(
 
 
 async def get_current_principal(
+    request: Request,
     principal: Optional[AuthenticatedPrincipal] = Security(get_optional_principal),
 ) -> AuthenticatedPrincipal:
+    # Account cookies are intentionally scoped to saved member resources only.
+    # They never unlock pilot search, booking, jobs, or other bearer surfaces.
+    # Resolve them here (rather than broadening the generic bearer seam) so
+    # existing dependency overrides and invite auth behavior remain intact.
+    if request.url.path.startswith("/me/") and request.cookies.get("levasion_session"):
+        from api.routes_account import get_account_principal
+
+        return await get_account_principal(request)
     if principal is None:
         raise _unauthorized()
     return principal

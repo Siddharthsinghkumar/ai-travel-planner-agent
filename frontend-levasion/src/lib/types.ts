@@ -154,6 +154,12 @@ export interface BookingActionResponse {
   best_flight?: Flight | Record<string, unknown>;
   monitoring_active?: boolean;
   booking_id?: number;
+  tracking_state?: {
+    booking_id?: number | null;
+    watch_id?: number | null;
+    watch_persistence?: string;
+    route_tracking_ready?: boolean;
+  };
 }
 
 export interface BookingResolveHandoffResponse {
@@ -252,10 +258,45 @@ export interface PriceAlert {
   created_at: string;
 }
 
+export interface PriceWatch {
+  id: number;
+  booking_id: number;
+  origin: string;
+  destination: string;
+  travel_date: string;
+  baseline_price: number;
+  currency: string;
+  threshold_pct: number;
+  status: string;
+  created_at?: string | null;
+  expires_at?: string | null;
+  last_checked_at?: string | null;
+  next_check_at?: string | null;
+  last_result?: string | null;
+  failure_count?: number;
+}
+
+export interface PriceWatchListResponse {
+  count: number;
+  items: PriceWatch[];
+}
+
+export interface PriceAlertListResponse {
+  count: number;
+  items: PriceAlert[];
+}
+
 export interface PriceTrackingStatus {
   enabled: boolean;
   status?: Record<string, unknown>;
   contract?: AsyncJobContract;
+  watch_contract?: {
+    durable_persistence?: boolean;
+    owner_scoped?: boolean;
+    survives_restart?: boolean;
+    provider_polling?: boolean;
+    refresh_source?: string;
+  };
 }
 
 export interface AskPayload {

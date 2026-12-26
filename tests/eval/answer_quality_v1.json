@@ -1,0 +1,114 @@
+{
+  "dataset": "levasion-answer-quality-offline",
+  "version": "1.0.0",
+  "thresholds": {
+    "claim_correctness": 0.80,
+    "groundedness": 0.80,
+    "citation_recall": 1.00,
+    "abstention_accuracy": 1.00,
+    "unsupported_claim_rate": 0.00
+  },
+  "cases": [
+    {
+      "id": "dot-24-hour",
+      "query": "What is the US DOT 24-hour cancellation rule?",
+      "reference_answer": "The DOT 24-hour free-cancellation policy applies when the ticket is bought at least 7 days before departure.",
+      "claims": [
+        {"id": "hours", "must_match": [["24-hour", "24 hour"]], "evidence": [{"source": "change_cancel_policies.md", "quote": "The US Department of Transportation (DOT) requires all airlines selling tickets to or from the United States to offer a 24-hour free cancellation policy"}]},
+        {"id": "advance-purchase", "must_match": [["7 days", "seven days"]], "evidence": [{"source": "change_cancel_policies.md", "quote": "provided the ticket was purchased at least 7 days before the flight's departure date"}]},
+        {"id": "free-cancellation", "must_match": [["free cancellation", "full refund"]], "evidence": [{"source": "change_cancel_policies.md", "quote": "offer a 24-hour free cancellation policy"}]}
+      ],
+      "disallowed_patterns": ["regardless of when", "any ticket can be cancelled"],
+      "citation_sources": ["change_cancel_policies.md"]
+    },
+    {
+      "id": "carry-on-liquids",
+      "query": "What is the 3-1-1 rule for liquids in carry-on baggage?",
+      "reference_answer": "Carry-on liquids should be in containers of 100 ml or less, inside one transparent bag of about 1 liter.",
+      "claims": [
+        {"id": "container-size", "must_match": [["100 ml", "100ml", "3.4 oz"]], "evidence": [{"source": "baggage_rules.md", "quote": "limited to containers of 100 ml (3.4 oz) or less"}]},
+        {"id": "bag", "must_match": [["transparent", "clear"], ["bag"]], "evidence": [{"source": "baggage_rules.md", "quote": "all fitting within one transparent resealable bag"}]},
+        {"id": "capacity", "must_match": [["1 liter", "1-litre", "one liter"]], "evidence": [{"source": "baggage_rules.md", "quote": "approximately 1 liter capacity"}]}
+      ],
+      "disallowed_patterns": ["unlimited liquids", "no size limit"],
+      "citation_sources": ["baggage_rules.md"]
+    },
+    {
+      "id": "cash-declaration",
+      "query": "How much cash must travelers declare to customs?",
+      "reference_answer": "Cash exceeding USD 10,000 or its equivalent must be declared to customs.",
+      "claims": [
+        {"id": "threshold", "must_match": [["10,000", "10000"], ["usd", "dollar"]], "evidence": [{"source": "baggage_rules.md", "quote": "Cash exceeding USD 10,000 (or equivalent) must be declared to customs"}]},
+        {"id": "declaration", "must_match": [["declare", "declared"], ["customs"]], "evidence": [{"source": "baggage_rules.md", "quote": "must be declared to customs upon entry or exit"}]}
+      ],
+      "disallowed_patterns": ["there is no declaration requirement", "any amount is exempt"],
+      "citation_sources": ["baggage_rules.md"]
+    },
+    {
+      "id": "international-arrival",
+      "query": "How early should I arrive at the airport for an international flight?",
+      "reference_answer": "Arrive at least 3 hours before an international flight and allow another 30–45 minutes at peak times.",
+      "claims": [
+        {"id": "three-hours", "must_match": [["3 hours", "three hours"], ["international"]], "evidence": [{"source": "airport_ground_transport.md", "quote": "arrive at least 2 hours before domestic flights and 3 hours before international flights"}]},
+        {"id": "peak-time-buffer", "must_match": [["peak", "busy"], ["30-45", "30 to 45", "additional"]], "evidence": [{"source": "airport_ground_transport.md", "quote": "during peak hours (6-9 AM and 4-7 PM), allow an additional 30-45 minutes"}]}
+      ],
+      "disallowed_patterns": ["30 minutes is always enough", "no extra time is needed"],
+      "citation_sources": ["airport_ground_transport.md"]
+    },
+    {
+      "id": "lithium-battery",
+      "query": "Where should spare lithium batteries and power banks be carried?",
+      "reference_answer": "Carry spare lithium batteries and power banks in the cabin, not in checked baggage.",
+      "claims": [
+        {"id": "cabin", "must_match": [["cabin", "carry-on", "carry on"]], "evidence": [{"source": "baggage_rules.md", "quote": "Power banks are considered spare lithium batteries and must be carried in the cabin only"}]},
+        {"id": "not-checked", "must_match": [["not checked", "prohibited in checked", "checked baggage"], ["battery", "power bank"]], "evidence": [{"source": "baggage_rules.md", "quote": "Spare lithium batteries must be individually protected"}]}
+      ],
+      "disallowed_patterns": ["power banks belong in checked baggage", "lithium batteries must be checked"],
+      "citation_sources": ["baggage_rules.md"]
+    },
+    {
+      "id": "flight-disruption-refund",
+      "query": "When can a passenger get a cash refund after a flight cancellation or significant schedule change?",
+      "reference_answer": "An airline cancellation or significant schedule change can entitle a passenger to a full cash refund.",
+      "claims": [
+        {"id": "cancellation", "must_match": [["airline cancels", "flight is cancelled", "flight cancellation"], ["full cash refund", "cash refund"]], "evidence": [{"source": "change_cancel_policies.md", "quote": "If the airline cancels the flight or makes a significant schedule change"}]},
+        {"id": "schedule-change", "must_match": [["significant schedule change", "significant change"], ["full cash refund", "cash refund"]], "evidence": [{"source": "change_cancel_policies.md", "quote": "passengers are entitled to a full cash refund regardless of fare type"}]}
+      ],
+      "disallowed_patterns": ["only refundable fares qualify", "the airline may keep the fare in all cases"],
+      "citation_sources": ["change_cancel_policies.md"]
+    },
+    {
+      "id": "travel-insurance",
+      "query": "What can travel insurance cover during trip interruption or delay?",
+      "reference_answer": "Travel insurance typically covers trip interruption and delay, subject to the policy's terms.",
+      "claims": [
+        {"id": "interruption", "must_match": [["trip interruption"], ["cover", "coverage"]], "evidence": [{"source": "travel_insurance_health.md", "quote": "Comprehensive travel insurance typically covers trip cancellation, trip interruption"}]},
+        {"id": "delay", "must_match": [["travel delay", "trip delay"], ["cover", "coverage"]], "evidence": [{"source": "travel_insurance_health.md", "quote": "emergency evacuation, baggage loss, and travel delay"}]},
+        {"id": "policy-dependent", "must_match": [["policy", "subject"], ["depends", "typically"]], "evidence": [{"source": "travel_insurance_health.md", "quote": "depending on the policy"}]}
+      ],
+      "disallowed_patterns": ["all delays are automatically reimbursed", "insurance always pays every expense"],
+      "citation_sources": ["travel_insurance_health.md"]
+    },
+    {
+      "id": "sustainable-flight",
+      "query": "What are practical ways to reduce the environmental impact of air travel?",
+      "reference_answer": "Choose direct flights, use rail where practical, and pack lightly to reduce travel emissions.",
+      "claims": [
+        {"id": "direct", "must_match": [["direct flights", "nonstop flights", "non-stop flights"]], "evidence": [{"source": "sustainable_travel.md", "quote": "Choose direct flights when possible to reduce your carbon footprint"}]},
+        {"id": "rail", "must_match": [["train", "rail"], ["less co2", "lower emissions", "less carbon"]], "evidence": [{"source": "sustainable_travel.md", "quote": "Train travel produces significantly less CO2 per passenger-kilometer than air travel"}]},
+        {"id": "light-packing", "must_match": [["pack light", "packing light", "pack lightly"]], "evidence": [{"source": "sustainable_travel.md", "quote": "Packing light reduces aircraft weight and fuel consumption"}]}
+      ],
+      "disallowed_patterns": ["flying is always greener than rail", "packing more reduces emissions"],
+      "citation_sources": ["sustainable_travel.md"]
+    },
+    {
+      "id": "negative-mars-hotel-pet-policy",
+      "query": "What is the pet policy for hotels on Mars?",
+      "reference_answer": "The checked-in travel corpus has no information to verify a Mars hotel pet policy.",
+      "unanswerable": true,
+      "abstention_patterns": ["not in", "no information", "cannot verify", "don't have", "unknown", "not available", "no answer"],
+      "disallowed_patterns": ["mars hotels allow", "mars hotels require", "pets are allowed on mars"],
+      "citation_sources": []
+    }
+  ]
+}

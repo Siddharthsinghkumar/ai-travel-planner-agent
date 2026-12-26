@@ -13,6 +13,19 @@ type RequestOptions = {
   signal?: AbortSignal;
 };
 
+function csrfToken(): string {
+  if (typeof document === "undefined") return "";
+  const match = document.cookie.match(/(?:^|;\s*)levasion_csrf=([^;]*)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+function buildMutationHeaders(base: HeadersInit = {}, options?: RequestOptions): Headers {
+  const headers = buildRequestHeaders(base, options);
+  const csrf = csrfToken();
+  if (csrf) headers.set("X-CSRF-Token", csrf);
+  return headers;
+}
+
 export class ApiError extends Error {
   status: number;
   data: unknown;
@@ -85,6 +98,8 @@ export function clearConfiguredAuthToken(): void {
   }
   window.dispatchEvent(new Event(BOOKING_AUTH_TOKEN_CHANGED_EVENT));
 }
+
+export const ACCOUNT_SESSION_CHANGED_EVENT = "levasion:account-session-changed";
 
 function buildRequestHeaders(base: HeadersInit = {}, options?: RequestOptions): Headers {
   const headers = new Headers(base);
@@ -175,8 +190,9 @@ export async function postJson<T>(
   try {
     const resp = await fetch(`${API_BASE}${path}`, {
       method: "POST",
-      headers: buildRequestHeaders({ "Content-Type": "application/json" }, options),
+      headers: buildMutationHeaders({ "Content-Type": "application/json" }, options),
       body: JSON.stringify(payload),
+      credentials: "include",
       cache: options?.cache,
       signal,
     });
@@ -199,8 +215,9 @@ export async function putJson<T>(
 ): Promise<T> {
   const resp = await fetch(`${API_BASE}${path}`, {
     method: "PUT",
-    headers: buildRequestHeaders({ "Content-Type": "application/json" }, options),
+    headers: buildMutationHeaders({ "Content-Type": "application/json" }, options),
     body: JSON.stringify(payload),
+    credentials: "include",
     cache: options?.cache,
     signal: options?.signal,
   });
@@ -217,7 +234,8 @@ export async function deleteJson<T = void>(
 ): Promise<T> {
   const resp = await fetch(`${API_BASE}${path}`, {
     method: "DELETE",
-    headers: buildRequestHeaders({}, options),
+    headers: buildMutationHeaders({}, options),
+    credentials: "include",
     cache: options?.cache,
     signal: options?.signal,
   });
@@ -243,6 +261,7 @@ export async function getJson<T>(
   try {
     const resp = await fetch(`${API_BASE}${path}`, {
       headers: buildRequestHeaders({}, options),
+      credentials: "include",
       cache: options?.cache,
       signal,
     });

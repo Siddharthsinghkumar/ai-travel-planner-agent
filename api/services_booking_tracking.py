@@ -424,7 +424,7 @@ async def booking_track_price(
     from tools.booking_handoff import cancel_booking
     from tools.booking_handoff import get_booking
     from tools.booking_handoff import hold_booking
-    from tools.price_tracker import record_price_snapshot
+    from tools.price_tracker import create_price_watch, record_price_snapshot
 
     if not price_tracker_enabled:
         raise HTTPException(
@@ -563,6 +563,22 @@ async def booking_track_price(
             ),
         )
 
+    watch = None
+    if booking_id is not None:
+        try:
+            watch = await asyncio.to_thread(
+                create_price_watch,
+                booking_id=booking_id,
+                owner_principal_id=principal.principal_id,
+            )
+        except Exception as exc:
+            # The hold and baseline snapshot are still useful if watch setup
+            # cannot be completed; expose the degraded state explicitly.
+            logger.warning(
+                "durable_price_watch_setup_failed",
+                extra={"booking_id": booking_id, "exception_type": type(exc).__name__},
+            )
+
     return {
         "action": "track_price",
         "success": True,
@@ -575,6 +591,8 @@ async def booking_track_price(
             "baseline_snapshot_id": snapshot_id,
             "route_tracking_ready": True,
             "checkout_dependency": "not_required",
+            "watch_id": watch.get("id") if isinstance(watch, dict) else None,
+            "watch_persistence": "durable" if isinstance(watch, dict) else "unavailable",
         },
     }
 
@@ -635,6 +653,13 @@ def price_tracking_status_payload(
         "enabled": bool(price_tracker_enabled),
         "status": price_tracker_status or {},
         "contract": job_contract_payload,
+        "watch_contract": {
+            "durable_persistence": True,
+            "owner_scoped": True,
+            "survives_restart": True,
+            "provider_polling": False,
+            "refresh_source": "successful_search_cache_only",
+        },
         "job_runtime_warning": job_runtime_warning,
     }
 
@@ -655,6 +680,13 @@ async def price_tracking_alerts(
     payload: Dict[str, Any] = {"count": len(alerts), "items": alerts}
     if isinstance(job_contract_payload, dict):
         payload["contract"] = job_contract_payload
+        payload["watch_contract"] = {
+            "durable_persistence": True,
+            "owner_scoped": True,
+            "survives_restart": True,
+            "provider_polling": False,
+            "refresh_source": "successful_search_cache_only",
+        }
         payload["job_runtime_warning"] = {
             "jobs_tracking_memory_only": bool(job_contract_payload.get("jobs_tracking_memory_only", True)),
             "lost_on_restart": bool(job_contract_payload.get("lost_on_restart", True)),
