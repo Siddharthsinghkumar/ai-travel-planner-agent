@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = REPO_ROOT / "frontend-levasion" / "dist"
-SPA_ROUTES = frozenset({"/", "/planner", "/profile", "/checkout"})
+SPA_ROUTES = frozenset({"/", "/planner", "/profile", "/checkout", "/account/verify", "/account/reset"})
 PUBLIC_ROOT_FILES = frozenset({"/index.html", "/favicon.svg", "/icons.svg"})
 
 

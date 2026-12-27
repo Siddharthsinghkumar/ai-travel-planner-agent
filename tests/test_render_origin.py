@@ -43,7 +43,7 @@ def test_render_origin_serves_spa_routes_and_hashed_assets_without_fallback(monk
     monkeypatch.setattr(frontend_origin, "FRONTEND_DIST", _build_fixture_dist(tmp_path))
 
     with TestClient(app) as client:
-        for route in ("/", "/planner", "/profile", "/checkout"):
+        for route in ("/", "/planner", "/profile", "/checkout", "/account/verify", "/account/reset"):
             response = client.get(route)
             assert response.status_code == 200
             assert "fixture" in response.text
